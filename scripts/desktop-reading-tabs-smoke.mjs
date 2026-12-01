@@ -99,6 +99,17 @@ async function verifyReadingTabs() {
   const saved = (await request("/library")).body.papers;
   if (saved.find((paper) => paper.id === first).note !== "Tab A: save immediately before switching." || saved.find((paper) => paper.id === second).note !== "Tab B: independent reading note.") throw new Error("切换标签没有保存各自的笔记。");
   report.switchFlushesBothNotes = true;
+  await goHome();
+  await open("desktop-links-smoke");
+  // Second was used before first. Reopen it after its worker has been evicted.
+  tab(second).click(); await ready(second);
+  if (page() !== 7 || document.querySelector(".pdf-reader-zoom-controls input").value !== "80%" ||
+      document.querySelector(".pdf-reader-find input").value !== "geometry" || note().textContent !== "Tab B: independent reading note.") {
+    throw new Error("重新载入休眠标签后丢失阅读状态。");
+  }
+  close("desktop-links-smoke").click(); await waitFor(() => !tab("desktop-links-smoke"), "关闭第三个标签"); await idle();
+  tab(first).click(); await ready(first);
+  report.evictedReaderRestored = true;
   await input(note(), oldFirstNote); await goHome();
   await open(first);
   if (document.querySelectorAll(`[data-reading-tab="${first}"]`).length !== 1 || document.querySelectorAll("[data-reading-close]").length !== 2) throw new Error("重复打开论文产生了额外标签。");
@@ -125,15 +136,83 @@ async function verifyReadingTabs() {
   await waitFor(() => document.querySelector(".pdf-reader-notes-heading .is-saved"), "标签笔记重试保存");
   await input(note(), oldFirstNote); await goHome();
   await open(second); await showNotes(); await input(note(), oldSecondNote); await goHome();
-  while (document.querySelector("[data-reading-close]")) {
-    const button = document.querySelector("[data-reading-close]"); button.click();
-    await waitFor(() => !button.isConnected, "清理标签测试"); await idle();
-  }
+  tab(first).click(); await ready(first);
   return report;
 }
 
+function tabDragPoints(sourceId, targetId, fraction) {
+  const bounds = (id) => document.querySelector(`[data-reading-tab="${id}"]`).getBoundingClientRect();
+  const point = (box, x) => ({ x: box.left + box.width * x, y: box.top + box.height / 2 });
+  return { start: point(bounds(sourceId), .4), end: point(bounds(targetId), fraction) };
+}
+
+async function verifyTabOrder(expectedIds, { cleanup = false } = {}) {
+  const tabs = document.querySelector(".reading-tabs");
+  const order = () => Array.from(tabs.querySelectorAll("[data-reading-tab]"), (tab) => tab.dataset.readingTab);
+  const selected = () => tabs.querySelector('[aria-selected="true"]')?.dataset.readingTab;
+  const waitFor = async (predicate) => {
+    const deadline = Date.now() + 12_000;
+    while (Date.now() < deadline) {
+      if (predicate()) return;
+      await new Promise((resolve) => setTimeout(resolve, 30));
+    }
+    throw new Error(`拖动标签验证超时：${JSON.stringify({ expectedIds, order: order(), selected: selected() })}`);
+  };
+  const idle = () => tabs.getAttribute("aria-busy") !== "true";
+  await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  await waitFor(() => JSON.stringify(order()) === JSON.stringify(expectedIds) && idle());
+  if (selected() !== "desktop-smoke") throw new Error("拖动或恢复标签改变了当前论文。");
+  await waitFor(() => document.querySelector(".pdf-reader-page-controls input")?.value === "2" &&
+    document.querySelector(".pdf-reader-zoom-controls input")?.value === "148%");
+  if (tabs.querySelector(".is-dragging, .is-drop-before, .is-drop-after")) throw new Error("拖动结束后仍显示放置提示。");
+  if (!cleanup) return;
+
+  tabs.querySelector('[data-reading-tab=""]').click();
+  await waitFor(() => selected() === "" && idle());
+  for (const id of expectedIds.slice(1)) {
+    const close = tabs.querySelector(`[data-reading-close="${id}"]`);
+    close.click();
+    await waitFor(() => !close.isConnected && idle());
+  }
+}
+
 export async function verifyDesktopReadingTabs(window) {
-  const report = await window.webContents.executeJavaScript(`(${verifyReadingTabs.toString()})()`);
-  if (process.env.LIBRARY_DESKTOP_SMOKE_TABS_SCREENSHOT) await writeFile(process.env.LIBRARY_DESKTOP_SMOKE_TABS_SCREENSHOT, (await window.webContents.capturePage()).toPNG());
+  const { webContents } = window;
+  const report = await webContents.executeJavaScript(`(${verifyReadingTabs.toString()})()`);
+  const first = "desktop-smoke";
+  const second = "desktop-long-smoke";
+  const checkOrder = (ids, options = {}) => webContents.executeJavaScript(`(${verifyTabOrder.toString()})(${JSON.stringify(ids)}, ${JSON.stringify(options)})`);
+  const mouse = (type, point, options = {}) => webContents.debugger.sendCommand("Input.dispatchMouseEvent", { type, ...point, ...options });
+  const drag = async (source, target, fraction) => {
+    const args = [source, target, fraction].map((value) => JSON.stringify(value)).join(", ");
+    const { start, end } = await webContents.executeJavaScript(`(${tabDragPoints.toString()})(${args})`);
+    await mouse("mouseMoved", start);
+    await mouse("mousePressed", start, { button: "left", buttons: 1, clickCount: 1 });
+    try {
+      await mouse("mouseMoved", { ...start, x: (start.x + end.x) / 2 }, { button: "left", buttons: 1 });
+      await mouse("mouseMoved", end, { button: "left", buttons: 1 });
+    } finally {
+      await mouse("mouseReleased", end, { button: "left", buttons: 0, clickCount: 1 });
+    }
+  };
+
+  await drag(second, first, .25);
+  await checkOrder(["", second, first]);
+  await drag(second, "", .5);
+  await checkOrder(["", second, first]);
+  await drag(first, second, .25);
+  await checkOrder(["", first, second]);
+  await drag(first, second, .75);
+  await checkOrder(["", second, first]);
+  report.dragReordersTabsWithoutChangingReader = true;
+  report.dragKeepsLibraryTabFixed = true;
+
+  await new Promise((resolve) => {
+    webContents.once("did-finish-load", resolve);
+    webContents.reload();
+  });
+  await checkOrder(["", second, first], { cleanup: true });
+  report.tabOrderAndActivePaperRestoredAfterReload = true;
+  if (process.env.LIBRARY_DESKTOP_SMOKE_TABS_SCREENSHOT) await writeFile(process.env.LIBRARY_DESKTOP_SMOKE_TABS_SCREENSHOT, (await webContents.capturePage()).toPNG());
   return report;
 }

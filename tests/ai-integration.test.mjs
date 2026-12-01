@@ -1,13 +1,11 @@
 import assert from "node:assert/strict";
-import { EventEmitter } from "node:events";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { PassThrough } from "node:stream";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import {
-  MacOsKeychainCredentialStore,
+  FileCredentialStore,
   MemoryCredentialStore,
 } from "../scripts/ai/credential-store.mjs";
 import { createAiService } from "../scripts/ai/ai-service.mjs";
@@ -181,7 +179,7 @@ function chatSuccess(model) {
   );
 }
 
-test("研究能力沿用当前与指定模型解析，仅对 DeepSeek 官方主机改为读取网页", async (t) => {
+test("研究能力沿用当前与指定模型解析，官方 DeepSeek 支持预读与题目搜索", async (t) => {
   const calls = [];
   const fixture = await makeAiFixture(t, "research-capabilities", {
     aiFetch: async (url, init) => {
@@ -202,9 +200,9 @@ test("研究能力沿用当前与指定模型解析，仅对 DeepSeek 官方主�
   const gatewayModelId = gateway.verification.modelId;
   const callCount = calls.length;
   assert.deepEqual(await fixture.api.aiService.getResearchCapabilities(), { mode: "hosted_search", modelId: gatewayModelId });
-  assert.deepEqual(await fixture.api.aiService.getResearchCapabilities({ modelId: officialModelId }), { mode: "linked_pages", modelId: officialModelId });
+  assert.deepEqual(await fixture.api.aiService.getResearchCapabilities({ modelId: officialModelId }), { mode: "linked_pages", modelId: officialModelId, titleSearch: true });
   await fixture.api.aiService.setActiveModel(officialModelId);
-  assert.deepEqual(await fixture.api.aiService.getResearchCapabilities(), { mode: "linked_pages", modelId: officialModelId });
+  assert.deepEqual(await fixture.api.aiService.getResearchCapabilities(), { mode: "linked_pages", modelId: officialModelId, titleSearch: true });
   assert.deepEqual(await fixture.api.aiService.getResearchCapabilities({ modelId: gatewayModelId }), { mode: "hosted_search", modelId: gatewayModelId });
   await assert.rejects(fixture.api.aiService.getResearchCapabilities({ modelId: "missing-model" }), { code: "AI_NOT_CONFIGURED" });
   await assert.rejects(fixture.api.aiService.getResearchCapabilities({ modelId: "invalid id" }), { code: "VALIDATION_ERROR" });
@@ -225,7 +223,7 @@ test("研究能力沿用当前与指定模型解析，仅对 DeepSeek 官方主�
   assert.equal((await fixture.api.aiService.getSettings()).activeModelId, officialModelId, "指定模型请求不改变活动模型");
 });
 
-test("服务连接共享钥匙串密钥，并可添加和切换多个模型", async (t) => {
+test("服务连接共享 API Key，并可添加和切换多个模型", async (t) => {
   const calls = [];
   const aiFetch = async (url, init) => {
     const requestUrl = String(url);
@@ -670,7 +668,7 @@ test("Base URL 结尾斜杠不同不会被误判为发送目标变更", async (t
   ]);
 });
 
-test("既有服务商配置迁移为服务连接和模型，且继续复用钥匙串账户", async (t) => {
+test("既有服务和模型在重新输入一次 API Key 后从本机文件恢复使用", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "library-ai-migrate-services-"));
   const dbPath = join(directory, "database", "library.sqlite3");
   const seedPath = join(directory, "seed.json");
@@ -703,19 +701,25 @@ test("既有服务商配置迁移为服务连接和模型，且继续复用钥�
   `);
   database.close();
 
-  const credentialStore = new MemoryCredentialStore({
-    openai: "sk-existing-keychain-secret",
-  });
-  const api = await createLibraryApi({
+  const secret = "fixture-local-api-key";
+  const backupDir = join(directory, "backups");
+  const options = {
     port: 0,
     dbPath,
-    backupDir: join(directory, "backups"),
+    backupDir,
     seedPath,
-    credentialStore,
-  });
+    aiFetch: async (url, request) => {
+      assert.equal(url, "https://api.openai.com/v1/responses");
+      assert.equal(request.headers.Authorization, `Bearer ${secret}`);
+      return responsesSuccess("gpt-existing");
+    },
+  };
+  const api = await createLibraryApi(options);
   const address = await api.listen();
+  let reopened;
   t.after(async () => {
     await api.close();
+    await reopened?.close();
     await rm(directory, { recursive: true, force: true });
   });
 
@@ -737,12 +741,29 @@ test("既有服务商配置迁移为服务连接和模型，且继续复用钥�
   }
 
   const settings = await jsonRequest(address.url, "/api/ai/settings");
-  assert.equal(settings.body.connections[0].configured, true);
+  assert.equal(settings.body.connections[0].configured, false);
   assert.equal(settings.body.connections[0].models[0].model, "gpt-existing");
-  assert.equal(
-    settings.body.activeModelId,
-    settings.body.connections[0].models[0].id,
-  );
+  assert.equal(settings.body.activeModelId, null);
+  const { id: modelId } = settings.body.connections[0].models[0];
+  const verified = await jsonRequest(address.url, "/api/ai/connections/openai/models/verify", {
+    method: "POST",
+    body: JSON.stringify({ model: "gpt-existing", apiKey: secret, reverify: true }),
+  });
+  assert.equal(verified.response.status, 200);
+  assert.equal(verified.body.verification.modelId, modelId);
+  assert.equal(JSON.stringify(verified.body).includes(secret), false);
+  await api.close();
+
+  reopened = await createLibraryApi(options);
+  const restored = await reopened.aiService.getSettings();
+  assert.equal(restored.activeModelId, modelId);
+  assert.equal(restored.connections[0].configured, true);
+  assert.equal(JSON.stringify(restored).includes(secret), false);
+  assert.equal((await reopened.aiService.generateText({ input: "fixture prompt" })).text, "OK");
+  assert.equal((await readFile(dbPath)).includes(secret), false);
+  assert.equal((await readFile(join(backupDir, "library-latest.sqlite3"))).includes(secret), false);
+  await reopened.aiService.deleteConnection("openai");
+  assert.equal(await new FileCredentialStore(dbPath).get("openai"), null);
 });
 
 test("服务商原始错误会被归一化且失败配置不会写入", async (t) => {
@@ -946,7 +967,7 @@ test("AI 配置接口允许本机动态端口并拒绝外部网站来源", async
   );
 });
 
-test("数据库写入失败时恢复原钥匙串状态", async () => {
+test("数据库写入失败时恢复原密钥状态", async () => {
   const provider = {
     async verify({ model }) {
       return {
@@ -1030,45 +1051,30 @@ test("数据库写入失败时恢复原钥匙串状态", async () => {
   );
 });
 
-test("钥匙串辅助程序通过 stdin 接收密钥，不放入进程参数", async () => {
-  let captured;
-  const spawnImpl = (command, args, options) => {
-    const child = new EventEmitter();
-    child.stdout = new PassThrough();
-    child.stderr = new PassThrough();
-    child.stdin = new PassThrough();
-    child.kill = () => {};
-    const input = [];
-    child.stdin.on("data", (chunk) => input.push(chunk));
-    child.stdin.on("finish", () => {
-      captured = {
-        command,
-        args: [...args],
-        options,
-        stdin: Buffer.concat(input).toString("utf8"),
-      };
-      queueMicrotask(() => child.emit("close", 0));
-    });
-    return child;
-  };
-  const store = new MacOsKeychainCredentialStore({
-    platform: "darwin",
-    spawnImpl,
-    serviceName: "test.personal-literature-library.ai",
-    helperBinaryPath: "/tmp/fake-keychain-helper",
-    compileHelper: false,
-  });
-  const secret = "secret-never-in-argv";
-
-  await store.set("openai", secret);
-
-  assert.equal(captured.command, "/tmp/fake-keychain-helper");
-  assert.equal(captured.options.shell, false);
-  assert.deepEqual(captured.args, [
-    "set",
-    "test.personal-literature-library.ai",
-    "openai",
-  ]);
-  assert.equal(captured.args.includes(secret), false);
-  assert.equal(captured.stdin, secret);
+test("密钥文件按文献库隔离，写入权限受限并拒绝非私有文件和符号链接", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "library-file-credentials-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const database = join(directory, "library.sqlite3");
+  const store = new FileCredentialStore(database);
+  const other = new FileCredentialStore(join(directory, "other.sqlite3"));
+  const privateDirectory = `${database}.credentials`;
+  const path = join(privateDirectory, "openai");
+  assert.equal(await store.has("openai"), false);
+  await store.set("openai", "fixture-original-key");
+  assert.equal((await stat(privateDirectory)).mode & 0o777, 0o700);
+  assert.equal((await stat(path)).mode & 0o777, 0o600);
+  assert.equal(await other.get("openai"), null);
+  await store.set("openai", "fixture-replacement-key");
+  assert.equal(await new FileCredentialStore(database).get("openai"), "fixture-replacement-key");
+  await chmod(path, 0o644);
+  await assert.rejects(store.get("openai"), /访问权限无效/u);
+  await store.delete("openai");
+  const outsidePath = join(directory, "outside.txt");
+  await writeFile(outsidePath, "fixture-unrelated-file", { mode: 0o600 });
+  await symlink(outsidePath, path);
+  await assert.rejects(store.get("openai"));
+  await assert.rejects(store.set("../outside.txt", "fixture-key"), /标识无效/u);
+  await store.set("openai", "fixture-new-key");
+  assert.equal(await readFile(outsidePath, "utf8"), "fixture-unrelated-file");
+  assert.equal(await store.get("openai"), "fixture-new-key");
 });

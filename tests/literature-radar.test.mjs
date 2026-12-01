@@ -375,7 +375,7 @@ test("支持联网检索的网关可让 DeepSeek V4 Flash 通过 Responses API �
   assert.match(trace.body.trace.exchanges[1].response, /DeepSeek Radar Paper/u);
 });
 
-test("官方 DeepSeek 不支持内置联网检索，雷达明确报错且不请求搜索或添加论文", async (t) => {
+test("官方 DeepSeek 的雷达联网未启用时明确报错且不请求搜索或添加论文", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "literature-radar-deepseek-official-"));
   const seedPath = join(directory, "seed.json");
   await writeFile(seedPath, JSON.stringify({ categoryRecords: [], papers: [] }), "utf8");
@@ -433,5 +433,5 @@ test("官方 DeepSeek 不支持内置联网检索，雷达明确报错且不请�
   assert.equal(trace.body.trace.status, "failed");
   assert.equal(trace.body.trace.exchanges.length, 1);
   assert.equal(trace.body.trace.exchanges[0].response, "");
-  assert.match(trace.body.trace.errorMessage, /没有内建联网检索/u);
+  assert.match(trace.body.trace.errorMessage, /无法通过当前 DeepSeek 连接联网/u);
 });

@@ -29,7 +29,7 @@ The project is designed for individual research workflows. It is currently Chine
 
 - Node.js `>= 22.13.0`
 - npm
-- macOS is recommended for the complete experience: API credentials are stored in the macOS Keychain and the default backup location is iCloud Drive.
+- macOS is recommended for the complete experience. The library and its backups use iCloud Drive by default.
 
 ## Getting Started
 
@@ -98,8 +98,8 @@ Analysis never inserts a paper. Confirmation performs another duplicate check an
 
 ### Credential Handling
 
-- API keys are stored only in the macOS Keychain.
-- API keys are not written to browser storage, SQLite, iCloud backups, environment files, or application logs.
+- API keys for the default library are stored in plaintext under `~/Library/Application Support/个人文献库/library.sqlite3.credentials`. On macOS the directory is private (`0700`) and key files are owner-only (`0600`).
+- Database snapshots exclude API keys. Existing connections and models carry forward when upgrading from a Keychain-based release. Re-enter each Keychain-backed API key once in AI Settings.
 - SQLite stores only connection metadata, model identifiers, verification timestamps, and active-model state.
 - Base URLs must use HTTPS, except for local HTTP endpoints. URLs containing credentials, query strings, or fragments are rejected.
 
@@ -107,16 +107,16 @@ Do not add a real API key to a `.env` file, issue, pull request, or screenshot.
 
 ## Local Data and Backups
 
-By default, the library database is stored in an application-specific directory under:
+On macOS, enable iCloud Drive to use the default library. Its database, PDFs, and supplementary files are stored under:
 
 ```text
-~/Library/Application Support/
+~/Library/Mobile Documents/com~apple~CloudDocs/个人文献库/
 ```
 
-The default backup directory is in an application-specific directory under:
+On first use, the application verifies a copy of the previous SQLite library and transfers the existing archives. The original files are kept for recovery. Use one Mac to edit the library because iCloud Drive synchronizes whole files. Versioned SQLite snapshots continue to be saved under:
 
 ```text
-~/Library/Mobile Documents/com~apple~CloudDocs/
+~/Library/Mobile Documents/com~apple~CloudDocs/个人文献库备份/
 ```
 
 For development or an alternate local setup, override the paths when starting the application:
@@ -127,15 +127,11 @@ LIBRARY_BACKUP_DIR=/path/to/backups \
 npm run dev
 ```
 
-Backups are versioned and checked for SQLite integrity. If the backup location is unavailable, the local change remains saved and the application reports the backup issue.
+Backups are checked for SQLite integrity. If the backup location is unavailable, the change remains saved in the library and the application reports the backup issue.
 
 ### Local PDF Archive
 
-PDFs are stored separately from SQLite. By default, verified local PDF copies are saved under:
-
-```text
-~/Library/Application Support/个人文献库/pdfs
-```
+Verified PDF copies are stored in the library's `pdfs` folder. Supplementary files are stored in `supplements`.
 
 Set `LIBRARY_PDF_DIR` to use another local directory. A paper card opens this local
 copy when available; otherwise it opens the source URL immediately and starts a

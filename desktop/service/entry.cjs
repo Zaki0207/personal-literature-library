@@ -10,7 +10,6 @@ const parent = process.parentPort;
 async function main() {
   const root = resolve(__dirname, "../..");
   const { createLibraryApi } = await import(pathToFileURL(resolve(root, "scripts/library-api.mjs")));
-  const { MacOsKeychainCredentialStore } = await import(pathToFileURL(resolve(root, "scripts/ai/credential-store.mjs")));
   api = await createLibraryApi({
     port: 0,
     requestToken: process.env.LIBRARY_SERVICE_TOKEN,
@@ -18,10 +17,6 @@ async function main() {
     backupDir: process.env.LIBRARY_BACKUP_DIR,
     pdfDirectory: process.env.LIBRARY_PDF_DIR,
     seedPath: process.env.LIBRARY_SEED_PATH || null,
-    credentialStore: new MacOsKeychainCredentialStore({
-      helperBinaryPath: process.env.LIBRARY_KEYCHAIN_HELPER,
-      compileHelper: false,
-    }),
   });
   const address = await api.listen();
   parent.postMessage({ type: "ready", address, versions: process.versions });

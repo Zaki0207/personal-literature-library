@@ -1009,7 +1009,8 @@ a:focus-visible {
   display: grid;
 }
 
-.paper-title-list ul {
+.paper-title-list > ul,
+.windowed-titles {
   margin: 0;
   padding: 0;
   overflow: hidden;
@@ -1018,6 +1019,23 @@ a:focus-visible {
   background: var(--card);
   box-shadow: var(--shadow);
   list-style: none;
+}
+
+.windowed-titles > ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.windowed-titles > ul:not(:last-child) {
+  border-bottom: 1px solid var(--line);
+}
+
+.windowed-cards,
+.windowed-cards > div {
+  display: grid;
+  min-width: 0;
+  gap: inherit;
 }
 
 .paper-title-list li {

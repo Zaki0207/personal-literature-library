@@ -20,7 +20,7 @@ function backupStatusMessage(error) {
     error instanceof Error && error.message
       ? error.message
       : "未知文件系统错误";
-  return `本地修改已保存，但 iCloud 备份失败：${detail}`;
+  return `修改已保存，但 iCloud 备份失败：${detail}`;
 }
 
 export async function verifySqliteDatabaseFile(path) {

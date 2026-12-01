@@ -50,6 +50,7 @@ async function inspectLayout(kind) {
     return { width: innerWidth, height: innerHeight, viewportWidth: Math.round(viewport.width), notesWidth: Math.round(notes.width), navigationWidth: Math.round(navigation?.getBoundingClientRect().width ?? 0) };
   }
   if (kind === "settings") {
+    if (document.querySelector(".paper-card, .main-content, .reading-tabs")) fail("设置窗口加载了文献库界面");
     check(document.querySelectorAll(".ai-settings-modal, .ai-settings-heading button, .ai-settings-footer button, .ai-current-model-bar, .ai-model-picker"), { vertical: true });
     check(document.querySelectorAll(".ai-settings-modal input, .ai-settings-modal select, .ai-settings-modal textarea, .ai-connection-editor button"));
     const editor = document.querySelector(".ai-connection-editor");

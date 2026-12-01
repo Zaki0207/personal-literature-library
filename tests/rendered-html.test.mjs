@@ -55,7 +55,7 @@ test("server-renders the literature knowledge base", async () => {
   assert.match(html, /AI 设置/);
   assert.match(html, />近期想看</);
   assert.match(html, />题目列表</);
-  assert.match(html, /正在连接本机数据库/);
+  assert.match(html, /正在连接文献库/);
   assert.match(html, /没有符合当前条件的论文/);
   assert.doesNotMatch(html, />\s*(?:undefined|null)\s*</);
   assert.doesNotMatch(html, /codex-preview|react-loading-skeleton/i);
@@ -152,7 +152,7 @@ test("keeps the agreed navigation and resource states in the product source", as
   assert.match(page, /type="password"/);
   assert.match(page, /autoComplete="new-password"/);
   assert.match(page, /验证并添加/);
-  assert.match(page, /API Key 只保存在 macOS 钥匙串/);
+  assert.match(page, /API Key 以明文保存在仅当前用户可读写的本机文件中/);
   assert.match(page, /服务连接/);
   assert.match(page, /已添加模型/);
   assert.match(page, /activeModelId/);

@@ -1448,7 +1448,7 @@ test("iCloud 目录不可写时本地提交仍成功并返回备份警告", asyn
   assert.equal(result.response.status, 200);
   assert.equal(result.body.paper.watchLater, true);
   assert.equal(result.body.backup.ok, false);
-  assert.match(result.body.backup.message, /本地修改已保存/);
+  assert.match(result.body.backup.message, /修改已保存/);
 
   const library = await jsonRequest(baseUrl, "/api/library");
   assert.equal(

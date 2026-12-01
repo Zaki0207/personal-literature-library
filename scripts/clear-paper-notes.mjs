@@ -1,29 +1,17 @@
 #!/usr/bin/env node
 
 import { randomUUID } from "node:crypto";
-import { copyFile, mkdir, readFile, rename, writeFile } from "node:fs/promises";
-import { homedir } from "node:os";
+import { access, copyFile, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { backup as sqliteBackup, DatabaseSync } from "node:sqlite";
+import { DEFAULT_DATABASE_PATH, DEFAULT_BACKUP_DIRECTORY } from "./library-storage.mjs";
 
 const SCRIPT_DIRECTORY = dirname(fileURLToPath(import.meta.url));
 const PROJECT_DIRECTORY = resolve(SCRIPT_DIRECTORY, "..");
 const SEED_PATH = join(PROJECT_DIRECTORY, "local-data", "library-data.json");
-const DATABASE_PATH = join(
-  homedir(),
-  "Library",
-  "Application Support",
-  "个人文献库",
-  "library.sqlite3",
-);
-const BACKUP_DIRECTORY = join(
-  homedir(),
-  "Library",
-  "Mobile Documents",
-  "com~apple~CloudDocs",
-  "个人文献库备份",
-);
+const DATABASE_PATH = process.env.LIBRARY_DB_PATH || DEFAULT_DATABASE_PATH;
+const BACKUP_DIRECTORY = process.env.LIBRARY_BACKUP_DIR || DEFAULT_BACKUP_DIRECTORY;
 
 function fileTimestamp(date = new Date()) {
   return date.toISOString().replaceAll(":", "-").replaceAll(".", "-");
@@ -129,6 +117,7 @@ async function clearDatabaseNotes() {
   return { beforePath, changed, latestPath, versionPath };
 }
 
+await access(DATABASE_PATH);
 const seedChanged = await clearSeedNotes();
 const databaseResult = await clearDatabaseNotes();
 console.log(JSON.stringify({ seedChanged, ...databaseResult }, null, 2));

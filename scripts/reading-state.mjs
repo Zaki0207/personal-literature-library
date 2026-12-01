@@ -117,7 +117,7 @@ export class ReadingStateService {
   }
 
   #currentVersion(paperId) {
-    if (!this.repository.getPaper(paperId)) throw new NotFoundError("未找到论文。");
+    if (!this.repository.hasPaper(paperId)) throw new NotFoundError("未找到论文。");
     const archive = this.repository.getPdfArchiveRecord(paperId);
     return archive?.status === "ready" && archive.sha256
       ? `sha256:${archive.sha256}`

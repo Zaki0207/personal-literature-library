@@ -20,7 +20,7 @@ export class PaperSourceError extends Error {
 
 function sourceRequired() {
   return new PaperSourceError(
-    "请提供一篇论文的项目链接、arXiv 链接或编号、DOI。当前模型无法自行联网检索；仅有题目时请使用支持联网检索的模型。",
+    "当前模型的题目检索不可用。请提供一篇论文的项目链接、arXiv 链接或编号、DOI。",
     "PAPER_SOURCE_REQUIRED",
   );
 }
@@ -57,7 +57,9 @@ function rootUrl(reference) {
     const unique = [...new Set(candidates.map((candidate) =>
       safeUrl(candidate.replace(/[\])）,，。;；]+$/gu, "")).href,
     ))];
-    if (unique.length !== 1) throw sourceRequired();
+    if (unique.length !== 1) {
+      throw new PaperSourceError("请保留一个最能确认论文的链接。", "PAPER_SOURCE_AMBIGUOUS");
+    }
     return safeUrl(unique[0]);
   }
   const doi = /(?:^|\s|doi\s*:\s*)(10\.\d{4,9}\/[^\s<>]+)/iu.exec(value)?.[1];

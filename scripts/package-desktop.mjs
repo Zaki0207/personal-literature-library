@@ -30,7 +30,7 @@ const paths = await packager({
   ...(electronZipDir ? { electronZipDir } : {}),
   icon: resolve(root, "dist-desktop/literature.icns"),
   appBundleId: "com.personal-literature-library.desktop", appVersion: metadata.version,
-  darwinDarkModeSupport: true, extraResource: [resolve(root, "dist-desktop/keychain-helper-v1")],
+  darwinDarkModeSupport: true,
   extendInfo: {
     LSMinimumSystemVersion: "13.0",
     CFBundleDocumentTypes: [{ CFBundleTypeName: "PDF Document", CFBundleTypeRole: "Viewer", LSHandlerRank: "Alternate", LSItemContentTypes: ["com.adobe.pdf"] }],
@@ -51,5 +51,5 @@ await symlink("/Applications", resolve(dmgRoot, "Applications"));
 const dmgPath = resolve(output, `我的文献库-${metadata.version}-arm64.dmg`);
 await rm(dmgPath, { force: true });
 await run("/usr/bin/hdiutil", ["create", "-volname", "我的文献库", "-srcfolder", dmgRoot, "-format", "UDZO", "-ov", dmgPath]);
-await writeFile(resolve(output, "发布说明.txt"), "这是 Apple Silicon macOS 13+ 本地测试版。\n应用仅作 ad hoc 签章，尚未经过 Developer ID 签名与 Apple 公证。\n应用包含 Node 运行时与预编译钥匙串助手，运行不需要 Node、npm 或 Xcode。\n现有文献库、PDF 和钥匙串账户沿用原位置。数据库快照不包含 PDF。\n");
+await writeFile(resolve(output, "发布说明.txt"), "这是 Apple Silicon macOS 13+ 本地测试版。\n应用仅作 ad hoc 签章，尚未经过 Developer ID 签名与 Apple 公证。\n应用自带运行时。现有文献库、PDF 和补充材料首次启动时迁移到 iCloud Drive。请只在一台 Mac 上编辑同一个资料库。\nAPI Key 保存在本机。使用旧版钥匙串存储的 API Key 需在 AI 设置中重新填写一次。\n");
 console.log(`应用：${applicationPath}\n安装包：${dmgPath}\n当前产物尚未经过 Developer ID 签名与 Apple 公证。`);

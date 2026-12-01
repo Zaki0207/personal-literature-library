@@ -70,6 +70,19 @@ export function isOfficialDeepSeekBaseUrl(baseUrl) {
   }
 }
 
+export function deepSeekSearchTools(model) {
+  switch (model) {
+    case "deepseek-flash":
+    case "deepseek-v4-flash":
+    case "deepseek-v4-flash-vision-exp":
+      return [{ type: "deepseek_web_search" }, { type: "deepseek_read_url" }];
+    case "deepseek-v4-pro":
+      return [{ type: "web_search" }];
+    default:
+      return null;
+  }
+}
+
 function webSearchEvidence(payload) {
   const sources = new Map();
   let used = false;
@@ -81,7 +94,7 @@ function webSearchEvidence(payload) {
       const previous = sources.get(url.href);
       sources.set(url.href, {
         url: url.href,
-        title: typeof source.title === "string" ? source.title : previous?.title || "",
+        title: firstNonEmpty(source.title, previous?.title) ?? "",
       });
     } catch {
       // Ignore malformed upstream citations.
@@ -92,6 +105,7 @@ function webSearchEvidence(payload) {
       used = true;
       for (const source of item.action?.sources ?? []) add(source);
       if (["open_page", "find_in_page"].includes(item.action?.type)) add(item.action);
+      add(item.page);
     }
     for (const part of item.content ?? []) {
       for (const annotation of part.annotations ?? []) {
@@ -439,17 +453,22 @@ export class OpenAiProvider extends BaseProvider {
     input,
     baseUrl,
     webSearch = false,
+    allowDeepSeekSearch = false,
     reasoningEffort,
     instructions,
     responseFormat,
   }) {
     const resolvedBaseUrl = baseUrl ?? AI_PROVIDER_DEFINITIONS.openai.baseUrl;
-    if (webSearch && isOfficialDeepSeekBaseUrl(resolvedBaseUrl)) {
+    const officialDeepSeek = isOfficialDeepSeekBaseUrl(resolvedBaseUrl);
+    const deepSeekTools = webSearch && officialDeepSeek && allowDeepSeekSearch
+      ? deepSeekSearchTools(model) : null;
+    if (webSearch && officialDeepSeek && !deepSeekTools) {
       throw new AiServiceError("WEB_SEARCH_UNSUPPORTED", {
         provider: this.id,
-        message: "DeepSeek 官方 API 没有内建联网检索。添加论文时可提供项目、DOI 或 arXiv 链接，由应用读取后整理；文献雷达和题目搜索需要支持联网检索的服务。",
+        message: "此流程无法通过当前 DeepSeek 连接联网。添加论文时可使用项目、DOI 或 arXiv 链接。文献雷达请使用支持该流程联网检索的服务。",
       });
     }
+    const usesFlashWebTools = deepSeekTools?.[0].type === "deepseek_web_search";
     const result = await this.requestResponses(
       providerEndpoint(resolvedBaseUrl, "responses"),
       {
@@ -463,14 +482,14 @@ export class OpenAiProvider extends BaseProvider {
           stream: true,
           ...(typeof instructions === "string" && instructions.trim()
             ? { instructions } : {}),
-          ...(responseFormat ? { text: { format: responseFormat } } : {}),
+          ...(responseFormat && !usesFlashWebTools ? { text: { format: responseFormat } } : {}),
           ...(reasoningEffort
-            ? isDeepSeekModel(model)
+            ? isDeepSeekModel(model) && !usesFlashWebTools
               ? { thinking: { type: "enabled" }, reasoning_effort: reasoningEffort }
               : { reasoning: { effort: reasoningEffort } }
             : {}),
-          ...(webSearch ? {
-            tools: [{ type: "web_search" }],
+          ...(usesFlashWebTools ? { tools: deepSeekTools } : webSearch ? {
+            tools: deepSeekTools ?? [{ type: "web_search" }],
             tool_choice: "auto",
             include: ["web_search_call.action.sources"],
           } : {}),

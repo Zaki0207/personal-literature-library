@@ -54,6 +54,8 @@ test("real knowledge API requires desktop token, enforces notes scope and leaves
   const noteSearch = await client.callTool("search_papers", { query: "private-scope-marker", includeNotes: true });
   assert.equal(noteSearch.results.length, 0);
   const record = await client.callTool("get_paper", { id: paper.id, includeNotes: true });
+  assert.equal(record.revision, overview.revision);
+  assert.equal(record.updatedAt, overview.updatedAt);
   assert.equal(Object.hasOwn(record.paper, "note"), false);
   assert.equal(JSON.stringify(record).includes("private-scope-marker"), false);
   assert.deepEqual(api.repository.getLibrary(), before);
@@ -63,4 +65,7 @@ test("real knowledge API requires desktop token, enforces notes scope and leaves
   const fresh = await client.callTool("search_papers", { query: "Freshly" });
   assert.equal(fresh.results[0].id, paper.id);
   assert.equal(fresh.results[0].title, "Freshly Updated Paper");
+  const updated = await client.callTool("get_paper", { id: paper.id });
+  assert.equal(updated.revision, fresh.revision);
+  assert.notEqual(updated.revision, record.revision);
 });

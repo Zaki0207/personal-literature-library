@@ -60,10 +60,11 @@ test("arXiv PDF 输入归一摘要页，DOI和arXiv编号可作为明确来源",
 
 test("纯题目、无来源、多个不同输入链接不猜论文且不发出请求", async () => {
   let called = false;
-  for (const reference of ["Gaussians on Fire", "", `${PROJECT} https://another.example.org/paper`]) {
+  for (const [reference, code] of [["Gaussians on Fire", "PAPER_SOURCE_REQUIRED"], ["", "PAPER_SOURCE_REQUIRED"],
+    [`${PROJECT} https://another.example.org/paper`, "PAPER_SOURCE_AMBIGUOUS"]]) {
     await assert.rejects(readPaperSources(reference, {
       fetchImpl: async () => { called = true; throw new Error("Should not fetch"); }, lookupImpl: publicLookup,
-    }), (error) => error.code === "PAPER_SOURCE_REQUIRED" && /项目链接.*arXiv/u.test(error.message));
+    }), { code });
   }
   assert.equal(called, false);
 });

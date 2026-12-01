@@ -4,7 +4,6 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { createReadStream, mkdirSync } from "node:fs";
 import { chmod, mkdir, open, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
-import { homedir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, resolve, sep } from "node:path";
 import { Readable } from "node:stream";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -23,14 +22,15 @@ import { verifyDesktopPdfLinks } from "../../scripts/desktop-pdf-links-smoke.mjs
 import { verifyDesktopRichNotes } from "../../scripts/desktop-rich-notes-smoke.mjs";
 import { verifyDesktopReadingTabs } from "../../scripts/desktop-reading-tabs-smoke.mjs";
 import { verifyDesktopSupplements } from "../../scripts/desktop-supplements-smoke.mjs";
+import { DEFAULT_BACKUP_DIRECTORY, DEFAULT_DATABASE_PATH, LOCAL_LIBRARY_DIRECTORY } from "../../scripts/library-storage.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const rendererRoot = join(root, "dist-desktop/renderer");
-const dataRoot = join(homedir(), "Library/Application Support/个人文献库");
-const databasePath = process.env.LIBRARY_DB_PATH || join(dataRoot, "library.sqlite3");
-const pdfRoot = process.env.LIBRARY_PDF_DIR || join(dataRoot, "pdfs");
-const backupRoot = process.env.LIBRARY_BACKUP_DIR || join(homedir(), "Library/Mobile Documents/com~apple~CloudDocs/个人文献库备份");
-const runtimePath = process.env.LIBRARY_RUNTIME_PATH || join(dataRoot, "runtime.json");
+const databasePath = resolve(process.env.LIBRARY_DB_PATH || DEFAULT_DATABASE_PATH);
+const pdfRoot = process.env.LIBRARY_PDF_DIR || join(dirname(databasePath), "pdfs");
+const supplementRoot = join(dirname(databasePath), "supplements");
+const backupRoot = process.env.LIBRARY_BACKUP_DIR || DEFAULT_BACKUP_DIRECTORY;
+const runtimePath = process.env.LIBRARY_RUNTIME_PATH || join(LOCAL_LIBRARY_DIRECTORY, "runtime.json");
 const devUrl = process.env.LIBRARY_DESKTOP_DEV_URL;
 const smoke = process.env.LIBRARY_DESKTOP_SMOKE === "1";
 const token = randomUUID();
@@ -65,7 +65,7 @@ const execute = promisify(execFile);
 let smokePreviewOpen;
 
 app.setName("我的文献库");
-const userDataPath = process.env.LIBRARY_DESKTOP_USER_DATA || join(dataRoot, "desktop");
+const userDataPath = process.env.LIBRARY_DESKTOP_USER_DATA || join(LOCAL_LIBRARY_DIRECTORY, "desktop");
 mkdirSync(userDataPath, { recursive: true, mode: 0o700 });
 app.setPath("userData", userDataPath);
 protocol.registerSchemesAsPrivileged([
@@ -129,14 +129,12 @@ async function removeRuntime() {
 }
 
 async function startService() {
-  const helperPath = app.isPackaged ? join(process.resourcesPath, "keychain-helper-v1") : join(root, "dist-desktop/keychain-helper-v1");
-  await stat(helperPath);
   return new Promise((resolveReady, reject) => {
     const timer = setTimeout(() => reject(new Error("文献库服务启动超时。")), 30_000);
     service = utilityProcess.fork(join(root, "desktop/service/entry.cjs"), [], {
       serviceName: "文献库服务", stdio: "pipe", cwd: app.isPackaged ? process.resourcesPath : root,
       env: { ...process.env, LIBRARY_SERVICE_TOKEN: token, LIBRARY_DB_PATH: databasePath,
-        LIBRARY_PDF_DIR: pdfRoot, LIBRARY_BACKUP_DIR: backupRoot, LIBRARY_KEYCHAIN_HELPER: helperPath },
+        LIBRARY_PDF_DIR: pdfRoot, LIBRARY_BACKUP_DIR: backupRoot },
     });
     service.stdout?.on("data", (chunk) => process.stdout.write(chunk));
     service.stderr?.on("data", (chunk) => process.stderr.write(chunk));
@@ -422,7 +420,7 @@ function installIpc() {
     } catch (error) { throw new Error(`无法用“预览”打开 PDF：${error.message}`); }
   });
   handle("literature:show-data", async (_event, kind) => {
-    const locations = { database: databasePath, pdf: pdfRoot, backups: backupRoot };
+    const locations = { database: databasePath, pdf: pdfRoot, supplements: supplementRoot, backups: backupRoot };
     if (!Object.hasOwn(locations, kind)) throw new Error("数据类型无效。");
     if (kind === "database") shell.showItemInFolder(locations[kind]);
     else { await mkdir(locations[kind], { recursive: true }); await shell.openPath(locations[kind]); }
@@ -669,17 +667,13 @@ async function runSmoke() {
       openCalls: smokeSupplementOpenCalls,
     });
   } finally { smokeSupplementOpenCalls = undefined; }
-  console.log("[desktop-smoke] library layout complete; keychain and quit");
-  const { MacOsKeychainCredentialStore } = await import("../../scripts/ai/credential-store.mjs");
-  const credentialStore = new MacOsKeychainCredentialStore({ serviceName: "com.personal-literature-library.runtime-smoke", helperBinaryPath: app.isPackaged ? join(process.resourcesPath, "keychain-helper-v1") : join(root, "dist-desktop/keychain-helper-v1"), compileHelper: false });
-  const missingCredential = await credentialStore.has(`smoke-${randomUUID()}`);
-  if (missingCredential) throw new Error("临时钥匙串账户意外存在。");
+  console.log("[desktop-smoke] library layout complete; quit");
   window.setIgnoreMouseEvents(false);
   await window.webContents.debugger.sendCommand("Emulation.setFocusEmulationEnabled", { enabled: false });
   window.webContents.debugger.detach();
   window.close();
   if (window.isDestroyed()) throw new Error("关闭窗口丢失了保留的界面状态。");
-  await writeFile(process.env.LIBRARY_DESKTOP_SMOKE_REPORT, JSON.stringify({ ok: true, electron: process.versions.electron, serviceVersions, nativeWindow, renderer, cardNotes, richNotes, pdfLinks, reader, previewOpen, continuousReader, navigation, noPdfNavigation, intakePrompt, intakeDiagnostic, pdfRecovery, documentImport, layout, readingTabs, supplements, keychainHelper: true, closePreservedWindow: true, packaged: app.isPackaged }, null, 2));
+  await writeFile(process.env.LIBRARY_DESKTOP_SMOKE_REPORT, JSON.stringify({ ok: true, electron: process.versions.electron, serviceVersions, nativeWindow, renderer, cardNotes, richNotes, pdfLinks, reader, previewOpen, continuousReader, navigation, noPdfNavigation, intakePrompt, intakeDiagnostic, pdfRecovery, documentImport, layout, readingTabs, supplements, closePreservedWindow: true, packaged: app.isPackaged }, null, 2));
   console.log("桌面运行验证通过：SQLite、utility process、受限 IPC、renderer 隔离与 PDF 范围读取。");
   if (process.env.LIBRARY_DESKTOP_SMOKE_KEEP_OPEN === "1") {
     mainWindow.show(); mainWindow.focus();

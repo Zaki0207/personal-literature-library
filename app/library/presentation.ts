@@ -85,7 +85,7 @@ export function normalizePapers(papers: Paper[]) {
 export function paperMatchesNonScopeFilters(
   paper: Paper,
   options: {
-    searchMatch: PaperSearchMatch;
+    searchMatch?: PaperSearchMatch;
     favoriteOnly: boolean;
     watchLaterOnly: boolean;
     codeOnly: boolean;
@@ -96,7 +96,7 @@ export function paperMatchesNonScopeFilters(
   if (options.watchLaterOnly && !paper.watchLater) return false;
   if (options.codeOnly && !safeExternalUrl(paper.codeUrl)) return false;
   if (options.projectOnly && !safeExternalUrl(paper.projectUrl)) return false;
-  return options.searchMatch.matched;
+  return options.searchMatch?.matched ?? true;
 }
 
 export function sanitizeCategoryTree(categories: Category[]): Category[] {

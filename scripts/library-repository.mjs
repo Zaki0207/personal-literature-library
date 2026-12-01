@@ -1,7 +1,7 @@
+import { knowledgeSnapshotInfo } from "./library-knowledge.mjs";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import {
@@ -22,24 +22,11 @@ import {
   createSqliteBackup,
   readSqliteBackupStatus,
 } from "./sqlite-backup.mjs";
+import { DEFAULT_BACKUP_DIRECTORY, DEFAULT_DATABASE_PATH, prepareICloudLibrary } from "./library-storage.mjs";
 
 const SCRIPT_DIRECTORY = dirname(fileURLToPath(import.meta.url));
 
-export const DEFAULT_DATABASE_PATH = join(
-  homedir(),
-  "Library",
-  "Application Support",
-  "个人文献库",
-  "library.sqlite3",
-);
-
-export const DEFAULT_BACKUP_DIRECTORY = join(
-  homedir(),
-  "Library",
-  "Mobile Documents",
-  "com~apple~CloudDocs",
-  "个人文献库备份",
-);
+export { DEFAULT_BACKUP_DIRECTORY, DEFAULT_DATABASE_PATH };
 
 export const DEFAULT_SEED_PATH = resolve(
   SCRIPT_DIRECTORY,
@@ -904,6 +891,9 @@ export class LibraryRepository {
     this.backupStatus = { ok: true };
     this.schemaMigrated = false;
 
+    if (process.platform === "darwin" && this.dbPath === DEFAULT_DATABASE_PATH && !existsSync(this.dbPath)) {
+      throw new Error("iCloud Drive 中的资料库尚未就绪。");
+    }
     mkdirSync(dirname(this.dbPath), { recursive: true, mode: 0o700 });
     this.db = new DatabaseSync(this.dbPath);
     this.#configureDatabase();
@@ -1864,7 +1854,7 @@ export class LibraryRepository {
     return { rows, byId, ancestorsFor };
   }
 
-  #directCategoriesByPaper() {
+  #directCategoriesByPaper(id) {
     const rows = this.db
       .prepare(
         `SELECT
@@ -1873,10 +1863,10 @@ export class LibraryRepository {
           c.name
         FROM paper_categories pc
         JOIN categories c ON c.id = pc.category_id
-        WHERE c.deleted_at IS NULL
+        WHERE c.deleted_at IS NULL ${id === undefined ? "" : "AND pc.paper_id = ?"}
         ORDER BY pc.paper_id, pc.sort_order, c.sort_order, c.id`,
       )
-      .all();
+      .all(...(id === undefined ? [] : [id]));
     const byPaper = new Map();
     for (const row of rows) {
       const values = byPaper.get(row.paperId) ?? [];
@@ -1886,14 +1876,15 @@ export class LibraryRepository {
     return byPaper;
   }
 
-  #identifiersByPaper() {
+  #identifiersByPaper(id) {
     const rows = this.db
       .prepare(
         `SELECT paper_id AS paperId, kind, normalized_value AS value
          FROM paper_identifiers
+         ${id === undefined ? "" : "WHERE paper_id = ?"}
          ORDER BY paper_id, kind, normalized_value`,
       )
-      .all();
+      .all(...(id === undefined ? [] : [id]));
     const byPaper = new Map();
     for (const row of rows) {
       const identifiers = byPaper.get(row.paperId) ?? [];
@@ -1903,7 +1894,7 @@ export class LibraryRepository {
     return byPaper;
   }
 
-  #pdfArchivesByPaper() {
+  #pdfArchivesByPaper(id) {
     const rows = this.db
       .prepare(
         `SELECT
@@ -1917,9 +1908,10 @@ export class LibraryRepository {
            last_error_code AS lastErrorCode,
            last_error_message AS lastErrorMessage,
            updated_at AS updatedAt
-         FROM paper_pdf_archives`,
+         FROM paper_pdf_archives
+         ${id === undefined ? "" : "WHERE paper_id = ?"}`,
       )
-      .all();
+      .all(...(id === undefined ? [] : [id]));
     return new Map(rows.map((row) => [row.paperId, pdfArchiveForClient(row)]));
   }
 
@@ -2051,9 +2043,9 @@ export class LibraryRepository {
 
   #papers({ includeDeleted = false, id } = {}) {
     const categoryModel = this.#categoryModel();
-    const directByPaper = this.#directCategoriesByPaper();
-    const identifiersByPaper = this.#identifiersByPaper();
-    const pdfArchivesByPaper = this.#pdfArchivesByPaper();
+    const directByPaper = this.#directCategoriesByPaper(id);
+    const identifiersByPaper = this.#identifiersByPaper(id);
+    const pdfArchivesByPaper = this.#pdfArchivesByPaper(id);
     const supplementsByPaper = this.#supplementsByPaper(id);
     return this.#paperRows({ includeDeleted, id }).map((row) =>
       this.#paperFromRow(
@@ -2067,13 +2059,8 @@ export class LibraryRepository {
     );
   }
 
-  #categories(papers) {
+  #categories(countFor) {
     const model = this.#categoryModel();
-    const countFor = (categoryId) =>
-      papers.reduce(
-        (count, paper) => count + Number(paper.scopes.includes(categoryId)),
-        0,
-      );
     const childrenByParent = new Map();
     for (const category of model.rows) {
       const parentId = category.parentId ?? null;
@@ -2172,11 +2159,62 @@ export class LibraryRepository {
   getLibrary() {
     this.#assertOpen();
     const papers = this.#papers();
+    const counts = new Map();
+    for (const paper of papers) {
+      for (const scope of paper.scopes) counts.set(scope, (counts.get(scope) ?? 0) + 1);
+    }
     return {
       papers,
-      categories: this.#categories(papers),
+      categories: this.#categories((id) => counts.get(id) ?? 0),
       backup: { ...this.backupStatus },
     };
+  }
+
+  // Cache only the small category tree and revision. SQLite reports writes by
+  // this connection and by other connections through separate counters.
+  #knowledgeIndex() {
+    const { changes, version } = this.db.prepare(
+      "SELECT total_changes() AS changes, data_version AS version FROM pragma_data_version",
+    ).get();
+    const cached = this.knowledgeIndex;
+    if (cached?.changes === changes && cached.version === version) return cached;
+
+    const counts = new Map();
+    const rows = this.db.prepare(`
+      WITH RECURSIVE scopes(paper_id, category_id) AS (
+        SELECT pc.paper_id, c.id FROM paper_categories pc
+        JOIN papers p ON p.id = pc.paper_id AND p.deleted_at IS NULL
+        JOIN categories c ON c.id = pc.category_id AND c.deleted_at IS NULL
+        UNION
+        SELECT scopes.paper_id, parent.id FROM scopes
+        JOIN categories child ON child.id = scopes.category_id
+        JOIN categories parent ON parent.id = child.parent_id AND parent.deleted_at IS NULL
+      )
+      SELECT category_id, count(*) AS count FROM (
+        SELECT paper_id, category_id FROM scopes
+        UNION ALL
+        SELECT p.id, 'uncategorized' FROM papers p
+        WHERE p.deleted_at IS NULL AND EXISTS (SELECT 1 FROM categories WHERE id = 'uncategorized' AND deleted_at IS NULL)
+          AND NOT EXISTS (SELECT 1 FROM paper_categories pc JOIN categories c ON c.id = pc.category_id
+                          WHERE pc.paper_id = p.id AND c.deleted_at IS NULL)
+      ) GROUP BY category_id
+    `).iterate();
+    for (const row of rows) counts.set(row.category_id, row.count);
+    const categories = this.#categories((id) => counts.get(id) ?? 0);
+    const versions = this.db.prepare(`
+      SELECT id, updated_at AS updatedAt FROM papers
+      WHERE deleted_at IS NULL ORDER BY sort_order, id
+    `).iterate();
+    const snapshot = knowledgeSnapshotInfo(versions, categories);
+    this.knowledgeIndex = { changes, version, categories, snapshot };
+    return this.knowledgeIndex;
+  }
+
+  getKnowledgePaperContext(id) {
+    const paper = this.getPaper(id);
+    if (!paper) return { papers: [] };
+    const { categories, snapshot } = this.#knowledgeIndex();
+    return { papers: [paper], categories, snapshot };
   }
 
   getRadarSettings() {
@@ -2792,6 +2830,11 @@ export class LibraryRepository {
       const backup = await this.#createBackup();
       return { connectionId: normalizedConnectionId, backup };
     });
+  }
+
+  hasPaper(id) {
+    this.#assertOpen();
+    return Boolean(this.db.prepare("SELECT 1 FROM papers WHERE id = ? AND deleted_at IS NULL").get(id));
   }
 
   getPaper(id, { includeDeleted = false } = {}) {
@@ -4224,6 +4267,9 @@ export class LibraryRepository {
 }
 
 export async function createLibraryRepository(options = {}) {
+  if (process.platform === "darwin" && resolve(options.dbPath ?? DEFAULT_DATABASE_PATH) === DEFAULT_DATABASE_PATH) {
+    await prepareICloudLibrary();
+  }
   const repository = new LibraryRepository(options);
   await repository.initializeBackupStatus();
   return repository;

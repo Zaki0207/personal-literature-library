@@ -1,21 +1,15 @@
 import { createHash, randomUUID } from "node:crypto";
 import { createWriteStream } from "node:fs";
 import { mkdir, open, rename, rm, stat } from "node:fs/promises";
-import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 import { createProxyAwareFetch } from "./ai/providers.mjs";
+import { DEFAULT_DATABASE_PATH } from "./library-storage.mjs";
 import { createPublicNetworkFetch } from "./network-safety.mjs";
 
-export const DEFAULT_PDF_DIRECTORY = join(
-  homedir(),
-  "Library",
-  "Application Support",
-  "个人文献库",
-  "pdfs",
-);
+export const DEFAULT_PDF_DIRECTORY = join(dirname(DEFAULT_DATABASE_PATH), "pdfs");
 
 const MAX_PDF_BYTES = 200 * 1_024 * 1_024;
 const FETCH_TIMEOUT_MS = 120_000;
@@ -282,7 +276,7 @@ function sourceReadable(value) {
 export class PdfArchiveService {
   constructor({
     repository,
-    pdfDirectory = DEFAULT_PDF_DIRECTORY,
+    pdfDirectory = repository?.dbPath ? join(dirname(repository.dbPath), "pdfs") : DEFAULT_PDF_DIRECTORY,
     fetchImpl = createProxyAwareFetch(),
     allowPrivateNetwork = false,
     maxBytes = MAX_PDF_BYTES,

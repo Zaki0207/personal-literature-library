@@ -105,9 +105,9 @@ const PUBLIC_ERRORS = {
     statusCode: 502,
     retryable: false,
   },
-  KEYCHAIN_UNAVAILABLE: {
-    message: "无法访问 macOS 钥匙串。",
-    action: "请允许钥匙串访问后重试。",
+  CREDENTIAL_STORAGE_UNAVAILABLE: {
+    message: "无法访问本机 AI 密钥文件。",
+    action: "请检查文献库数据目录及密钥文件的访问权限。",
     statusCode: 503,
     retryable: true,
   },
@@ -210,9 +210,9 @@ export function normalizeAiTransportError(error, provider) {
   });
 }
 
-export function keychainAiError(error) {
+export function credentialStorageAiError(error) {
   if (error instanceof AiServiceError) return error;
-  return new AiServiceError("KEYCHAIN_UNAVAILABLE", {
+  return new AiServiceError("CREDENTIAL_STORAGE_UNAVAILABLE", {
     diagnostics: { name: error?.name, code: error?.code },
   });
 }

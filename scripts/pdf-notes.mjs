@@ -51,7 +51,7 @@ export class PdfNotesService {
     return result;
   }
   assertPaper(paperId) {
-    if (!this.repository.getPaper(paperId)) throw new NotFoundError("未找到论文。");
+    if (!this.repository.hasPaper(paperId)) throw new NotFoundError("未找到论文。");
   }
   assertVersion(paperId, pdfVersion, annotation = "便签") {
     this.assertPaper(paperId);

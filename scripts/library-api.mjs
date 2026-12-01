@@ -5,7 +5,6 @@ import { timingSafeEqual } from "node:crypto";
 import { pathToFileURL } from "node:url";
 import { createLibraryRepository } from "./library-repository.mjs";
 import { createAiService } from "./ai/ai-service.mjs";
-import { MacOsKeychainCredentialStore } from "./ai/credential-store.mjs";
 import { createAiProviders } from "./ai/providers.mjs";
 import { createPaperIntakeService } from "./paper-intake.mjs";
 import { createPdfArchiveService } from "./pdf-archive-service.mjs";
@@ -207,8 +206,7 @@ export async function createLibraryApi({
     aiService ??
     createAiService({
       repository: libraryRepository,
-      credentialStore:
-        credentialStore ?? new MacOsKeychainCredentialStore(),
+      credentialStore,
       providers: createAiProviders({
         ...(aiFetch ? { fetchImpl: aiFetch } : {}),
       }),

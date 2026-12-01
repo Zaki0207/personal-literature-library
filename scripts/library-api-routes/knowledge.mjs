@@ -45,7 +45,8 @@ export async function handleKnowledgeRoutes({
     let id;
     try { id = decodeURIComponent(match[1]); } catch { throw new KnowledgeError("论文 ID 编码无效。"); }
     const { includeNotes } = queryInput(url, ["includeNotes"]);
-    sendJson(response, request, 200, getKnowledgePaper(repository.getLibrary(), id, { includeNotes: knowledgeIncludeNotes(includeNotes) && allowKnowledgeNotes }));
+    const context = repository.getKnowledgePaperContext?.(id) ?? repository.getLibrary();
+    sendJson(response, request, 200, getKnowledgePaper(context, id, { includeNotes: knowledgeIncludeNotes(includeNotes) && allowKnowledgeNotes }));
     return true;
   }
   sendJson(response, request, 404, { error: { code: "KNOWLEDGE_ROUTE_NOT_FOUND", message: "未找到论文库检索接口。" } });

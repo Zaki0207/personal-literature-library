@@ -70,7 +70,8 @@ import { PaperIntakeDiagnostic } from "./library/components/paper-intake-diagnos
 import { NoteEditor, NoteText } from "./library/components/note-editor";
 import { PaperSupplements } from "./library/components/paper-supplements";
 import { ReadingTabs } from "./library/components/reading-tabs";
-import type { PdfReaderHandle } from "./library/components/pdf-reader";
+import { WindowedPaperList } from "./library/components/windowed-paper-list";
+import type { PdfReaderHandle, PdfTabView } from "./library/components/pdf-reader";
 import {
   AI_REASONING_EFFORT_LABELS,
   cardTextSizeLabels,
@@ -101,16 +102,46 @@ const initialCategories: Category[] = [];
 const initialCategoryRecords: CategoryRecord[] = [];
 const PdfReader = lazy(() => import("./library/components/pdf-reader").then((module) => ({ default: module.PdfReader })));
 
+type ReadingSession = {
+  paperIds: string[];
+  activePaperId: string | null;
+  mountedPaperIds: string[];
+};
+const emptyReadingSession: ReadingSession = { paperIds: [], activePaperId: null, mountedPaperIds: [] };
+const residentReaderLimit = 2;
+const readingSessionKey = "literature:reading-session";
+
+function usesDesktopReadingSession() {
+  return Boolean(window.literatureDesktop) && new URLSearchParams(window.location.search).get("window") !== "settings";
+}
+
+function restoreReadingSession(papers: Paper[]): ReadingSession {
+  if (!usesDesktopReadingSession()) return emptyReadingSession;
+  try {
+    const saved = JSON.parse(window.localStorage.getItem(readingSessionKey) || "null");
+    if (!Array.isArray(saved?.paperIds)) return emptyReadingSession;
+    const available = new Set(papers.map((paper) => paper.id));
+    const paperIds = [...new Set<string>(saved.paperIds.filter((id: unknown) => typeof id === "string" && available.has(id)))];
+    const activePaperId = paperIds.includes(saved.activePaperId) ? saved.activePaperId : null;
+    return { paperIds, activePaperId, mountedPaperIds: activePaperId ? [activePaperId] : [] };
+  } catch {
+    return emptyReadingSession;
+  }
+}
+
 function emptyIntakeDraft(title = ""): PaperIntakeDraft {
   return { title, zhTitle: "", authors: "", institution: "", source: "", date: "", aiSummary: "", note: "", categoryIds: [], originalUrl: "", pdfUrl: "", hasPdf: false, codeUrl: "", codeProvider: "", projectUrl: "", projectProvider: "", identifiers: [] };
 }
 
 export default function Home() {
-  const [readingPaperId, setReadingPaperId] = useState<string | null>(null);
-  const [openReadingPaperIds, setOpenReadingPaperIds] = useState<string[]>([]);
+  const settingsWindow = typeof window !== "undefined" && Boolean(window.literatureDesktop)
+    && new URLSearchParams(window.location.search).get("window") === "settings";
+  const [readingSession, setReadingSession] = useState<ReadingSession | null>(null);
+  const { paperIds: openReadingPaperIds, activePaperId: readingPaperId, mountedPaperIds } = readingSession ?? emptyReadingSession;
   const [readingTabBusy, setReadingTabBusy] = useState(false);
   const [readerSaveFailures, setReaderSaveFailures] = useState(new Set<string>());
   const readerHandlesRef = useRef(new Map<string, PdfReaderHandle>());
+  const [savedTabViews, setSavedTabViews] = useState(() => new Map<string, PdfTabView>());
   const readingTabBusyRef = useRef(false);
   const readingTabHistoryRef = useRef<(string | null)[]>([]);
   const [pendingPdfGrants, setPendingPdfGrants] = useState<DesktopPdfGrant[]>([]);
@@ -314,8 +345,11 @@ export default function Home() {
     ? papers.find((paper) => paper.id === titlePreviewPaperId) ?? null
     : null;
   const supplementPaper = papers.find((paper) => paper.id === supplementPaperId);
-  const readingPaper = readingPaperId ? papers.find((paper) => paper.id === readingPaperId) ?? null : null;
-  const openReadingPapers = openReadingPaperIds.map((id) => papers.find((paper) => paper.id === id)).filter((paper): paper is Paper => Boolean(paper));
+  const papersById = useMemo(() => new Map(papers.map((paper) => [paper.id, paper])), [papers]);
+  const readingPaper = readingPaperId ? papersById.get(readingPaperId) ?? null : null;
+  const openReadingPapers = openReadingPaperIds.map((id) => papersById.get(id)).filter((paper): paper is Paper => Boolean(paper));
+  // Tab order is independent of the two most recently used readers.
+  const mountedReadingPapers = mountedPaperIds.map((id) => papersById.get(id)).filter((paper): paper is Paper => Boolean(paper));
   const onReaderSaveStateChanged = useCallback((paperId: string, failed: boolean) => {
     setReaderSaveFailures((current) => {
       if (current.has(paperId) === failed) return current;
@@ -370,6 +404,10 @@ export default function Home() {
       }
 
       if (event.key === "Escape") {
+        if (settingsWindow) {
+          if (desktopDataOpen) { setDesktopDataOpen(false); window.close(); }
+          return;
+        }
         setDesktopDataOpen(false);
         setFiltersOpen(false);
         setTextSizeOpen(false);
@@ -390,10 +428,11 @@ export default function Home() {
 
     window.addEventListener("keydown", handleKey);
     return () => window.removeEventListener("keydown", handleKey);
-  }, [addingPaper, aiBusyAction, paperIntakeBusy, paperIntakePromptBusy, paperIntakePromptDirty, readingPaper]);
+  }, [addingPaper, aiBusyAction, paperIntakeBusy, paperIntakePromptBusy, paperIntakePromptDirty, readingPaper, settingsWindow, desktopDataOpen]);
 
   useEffect(() => {
     let cancelled = false;
+    if (settingsWindow) return;
     let retryTimer: number | undefined;
 
     const loadLibrary = async (attempt = 0) => {
@@ -401,7 +440,10 @@ export default function Home() {
         const response = await libraryRequest<LibraryResponse>("/library");
         if (cancelled) return;
         const nextCategories = sanitizeCategoryTree(response.categories);
-        setPapers(normalizePapers(response.papers));
+        const nextPapers = normalizePapers(response.papers);
+        const savedReadingSession = restoreReadingSession(nextPapers);
+        setPapers(nextPapers);
+        setReadingSession((current) => current ?? savedReadingSession);
         setCategories(nextCategories);
         setOpenCategories(
           new Set(
@@ -433,10 +475,23 @@ export default function Home() {
       cancelled = true;
       if (retryTimer) window.clearTimeout(retryTimer);
     };
-  }, []);
+  }, [settingsWindow]);
+
+  useEffect(() => {
+    if (!readingSession || !usesDesktopReadingSession()) return;
+    try {
+      window.localStorage.setItem(readingSessionKey, JSON.stringify({
+        paperIds: readingSession.paperIds,
+        activePaperId: readingSession.activePaperId,
+      }));
+    } catch {
+      // The current session remains usable when local preferences are unavailable.
+    }
+  }, [readingSession]);
 
   useEffect(() => {
     let cancelled = false;
+    if (settingsWindow) return;
     const loadRadar = async () => {
       try {
         const response = await libraryRequest<RadarStateResponse>("/radar");
@@ -456,7 +511,7 @@ export default function Home() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [settingsWindow]);
 
   useEffect(() => {
     let frame: number | undefined;
@@ -735,6 +790,7 @@ export default function Home() {
 
   const paperSearchMatches = useMemo(() => {
     const matches = new Map<string, PaperSearchMatch>();
+    if (!normalizedQuery) return matches;
     for (const paper of papers) {
       const categoryNames = flattenedCategories
         .filter((category) => paper.scopes.includes(category.id))
@@ -748,25 +804,30 @@ export default function Home() {
       );
     }
     return matches;
-  }, [flattenedCategories, papers, query]);
+  }, [flattenedCategories, normalizedQuery, papers, query]);
 
   const scopeCounts = useMemo(() => {
     const papersMatchingActiveFilters = papers.filter((paper) =>
       paperMatchesNonScopeFilters(paper, {
-        searchMatch: paperSearchMatches.get(paper.id)!,
+        searchMatch: paperSearchMatches.get(paper.id),
         favoriteOnly,
         watchLaterOnly,
         codeOnly,
         projectOnly,
       }),
     );
-    const counts: Record<string, number> = {
+    const byScope = new Map<string, number>();
+    for (const paper of papersMatchingActiveFilters) {
+      for (const scope of paper.scopes) byScope.set(scope, (byScope.get(scope) ?? 0) + 1);
+    }
+    return {
+      byScope,
       all: papersMatchingActiveFilters.length,
       favorites: papers.filter(
         (paper) =>
           paper.favorite &&
           paperMatchesNonScopeFilters(paper, {
-            searchMatch: paperSearchMatches.get(paper.id)!,
+            searchMatch: paperSearchMatches.get(paper.id),
             favoriteOnly: false,
             watchLaterOnly,
             codeOnly,
@@ -777,29 +838,18 @@ export default function Home() {
         (paper) =>
           paper.watchLater &&
           paperMatchesNonScopeFilters(paper, {
-            searchMatch: paperSearchMatches.get(paper.id)!,
+            searchMatch: paperSearchMatches.get(paper.id),
             favoriteOnly,
             watchLaterOnly: false,
             codeOnly,
             projectOnly,
           }),
       ).length,
-      uncategorized: papersMatchingActiveFilters.filter((paper) =>
-        paper.scopes.includes("uncategorized"),
-      ).length,
+      uncategorized: byScope.get("uncategorized") ?? 0,
     };
-
-    flattenedCategories.forEach((category) => {
-      counts[category.id] = papersMatchingActiveFilters.filter((paper) =>
-        paper.scopes.includes(category.id),
-      ).length;
-    });
-
-    return counts;
   }, [
     codeOnly,
     favoriteOnly,
-    flattenedCategories,
     papers,
     paperSearchMatches,
     projectOnly,
@@ -807,7 +857,7 @@ export default function Home() {
   ]);
 
   const filteredPapers = useMemo(() => {
-    return [...papers]
+    return papers
       .filter((paper) => {
         const matchesScope =
           activeScope === "all"
@@ -817,7 +867,7 @@ export default function Home() {
         return (
           matchesScope &&
           paperMatchesNonScopeFilters(paper, {
-            searchMatch: paperSearchMatches.get(paper.id)!,
+            searchMatch: paperSearchMatches.get(paper.id),
             favoriteOnly,
             watchLaterOnly,
             codeOnly,
@@ -897,30 +947,8 @@ export default function Home() {
   ]);
 
   const quickNavigationItems = useMemo(
-    () =>
-      quickNavigationCategories.map((category) => ({
-        category,
-        count: papers.filter(
-          (paper) =>
-            paper.scopes.includes(category.id) &&
-            paperMatchesNonScopeFilters(paper, {
-              searchMatch: paperSearchMatches.get(paper.id)!,
-              favoriteOnly,
-              watchLaterOnly,
-              codeOnly,
-              projectOnly,
-            }),
-        ).length,
-      })),
-    [
-      codeOnly,
-      favoriteOnly,
-      papers,
-      paperSearchMatches,
-      projectOnly,
-      quickNavigationCategories,
-      watchLaterOnly,
-    ],
+    () => quickNavigationCategories.map((category) => ({ category, count: scopeCounts.byScope.get(category.id) ?? 0 })),
+    [quickNavigationCategories, scopeCounts],
   );
 
   const resultCount = filteredPapers.length;
@@ -987,7 +1015,7 @@ export default function Home() {
   const savedMessage = (message: string, backup?: BackupStatus) => {
     if (!backup) return message;
     return backup.ok
-      ? `${message}，iCloud 已备份`
+      ? `${message}，已生成 iCloud 备份`
       : `${message}；iCloud 备份待重试`;
   };
 
@@ -2528,7 +2556,7 @@ export default function Home() {
       setPapers((current) =>
         current.filter((item) => item.id !== paper.id),
       );
-      setOpenReadingPaperIds((current) => current.filter((id) => id !== paper.id));
+      removeReadingTab(paper.id);
       setTitlePreviewPaperId((current) =>
         current === paper.id ? null : current,
       );
@@ -2727,6 +2755,11 @@ export default function Home() {
     });
   };
 
+  const closeDataSettings = () => {
+    setDesktopDataOpen(false);
+    if (settingsWindow) window.close();
+  };
+
   const closeAiSettings = () => {
     if (aiBusyAction) return;
     if (
@@ -2736,6 +2769,7 @@ export default function Home() {
       return;
     }
     setAiSettingsOpen(false);
+    if (settingsWindow) window.close();
     setAiInlineError(null);
     setAiKeyEntered(false);
   };
@@ -2926,7 +2960,7 @@ export default function Home() {
     if (aiBusyAction) return;
     if (
       !window.confirm(
-        `删除 ${connection.name}、其全部模型配置和钥匙串密钥？`,
+        `删除 ${connection.name}、其全部模型配置和本机 API Key？`,
       )
     ) {
       return;
@@ -3014,14 +3048,47 @@ export default function Home() {
     void activateReadingTab(paper.id, true);
   };
 
-  const commitReadingTab = (paperId: string | null) => {
+  const commitReadingTab = (paperId: string | null, evictedId?: string) => {
     if (readingPaperId === paperId) return;
     readingTabHistoryRef.current = [...readingTabHistoryRef.current.filter((id) => id !== readingPaperId), readingPaperId];
     if (!readingPaperId && paperId) libraryScrollRef.current = window.scrollY;
     if (readingPaperId && !paperId) libraryReturnPaperRef.current = readingPaperId;
-    if (paperId) setOpenReadingPaperIds((current) => current.includes(paperId) ? current : [...current, paperId]);
-    setReadingPaperId(paperId);
+    setReadingSession((current) => {
+      const { paperIds, mountedPaperIds } = current ?? emptyReadingSession;
+      return {
+        paperIds: paperId && !paperIds.includes(paperId) ? [...paperIds, paperId] : paperIds,
+        activePaperId: paperId,
+        mountedPaperIds: paperId ? [...mountedPaperIds.filter((id) => id !== paperId && id !== evictedId), paperId] : mountedPaperIds,
+      };
+    });
     if (paperId) window.scrollTo({ top: 0 });
+  };
+
+  const reorderReadingTab = (paperId: string, targetId: string, after: boolean) => {
+    if (readingTabBusyRef.current || modalOpen || paperId === targetId) return;
+    setReadingSession((current) => {
+      if (!current?.paperIds.includes(paperId)) return current;
+      const paperIds = current.paperIds.filter((id) => id !== paperId);
+      const targetIndex = paperIds.indexOf(targetId);
+      if (targetIndex === -1) return current;
+      paperIds.splice(targetIndex + (after ? 1 : 0), 0, paperId);
+      return paperIds.every((id, index) => id === current.paperIds[index]) ? current : { ...current, paperIds };
+    });
+  };
+
+  const removeReadingTab = (paperId: string) => {
+    setSavedTabViews((current) => {
+      if (!current.has(paperId)) return current;
+      const next = new Map(current);
+      next.delete(paperId);
+      return next;
+    });
+    setReadingSession((current) => current?.paperIds.includes(paperId) ? {
+      paperIds: current.paperIds.filter((id) => id !== paperId),
+      activePaperId: current.activePaperId === paperId ? null : current.activePaperId,
+      mountedPaperIds: current.mountedPaperIds.filter((id) => id !== paperId),
+    } : current);
+    readingTabHistoryRef.current = readingTabHistoryRef.current.filter((id) => id !== paperId);
   };
 
   const activateReadingTab = async (paperId: string | null, fromLibrary = false) => {
@@ -3037,7 +3104,22 @@ export default function Home() {
         return;
       }
       if (paperId) await readerHandlesRef.current.get(paperId)?.prepareToActivate();
-      commitReadingTab(paperId);
+      let evictedId: string | undefined;
+      if (paperId && !mountedPaperIds.includes(paperId) && mountedPaperIds.length >= residentReaderLimit) {
+        evictedId = mountedPaperIds[0];
+        const oldest = readerHandlesRef.current.get(evictedId);
+        if (oldest) {
+          if (!(await oldest.prepareToLeave())) {
+            commitReadingTab(evictedId);
+            setToast("后台论文尚未保存，已保留原标签，请重试保存。");
+            return;
+          }
+          const view = oldest.captureView();
+          const id = evictedId;
+          setSavedTabViews((current) => new Map(current).set(id, view));
+        }
+      }
+      commitReadingTab(paperId, evictedId);
     } catch (error) {
       setToast(error instanceof Error ? error.message : "暂时无法切换论文，请重试。");
     } finally { readingTabBusyRef.current = false; setReadingTabBusy(false); }
@@ -3059,8 +3141,7 @@ export default function Home() {
         if (previous) await readerHandlesRef.current.get(previous)?.prepareToActivate();
         commitReadingTab(previous ?? null);
       }
-      setOpenReadingPaperIds((current) => current.filter((id) => id !== paperId));
-      readingTabHistoryRef.current = readingTabHistoryRef.current.filter((id) => id !== paperId);
+      removeReadingTab(paperId);
     } catch (error) {
       setToast(error instanceof Error ? error.message : "暂时无法关闭论文，请重试。");
     } finally { readingTabBusyRef.current = false; setReadingTabBusy(false); }
@@ -3113,6 +3194,15 @@ export default function Home() {
         return;
       }
       if (command.type === "import-pdf") { void acceptPdfGrants(command.files); return; }
+      if (settingsWindow && command.type === "settings") {
+        if (command.section === "ai" && aiSettingsOpen) return;
+        if (command.section !== "ai" && desktopDataOpen) return;
+        if (hasPendingChanges) { setToast("请先保存或关闭当前编辑。"); return; }
+        setDesktopDataOpen(command.section !== "ai");
+        if (command.section === "ai") openAiSettings();
+        else setAiSettingsOpen(false);
+        return;
+      }
       if (modalOpen) {
         setToast("请先完成或关闭当前编辑。");
         return;
@@ -3533,7 +3623,7 @@ export default function Home() {
           >
             <span className="category-link-name">{category.name}</span>
             <span className="nav-count">
-              {scopeCounts[category.id] ?? 0}
+              {scopeCounts.byScope.get(category.id) ?? 0}
             </span>
           </button>
         </div>
@@ -3746,7 +3836,7 @@ export default function Home() {
           <span>
             API Key
             {!aiConnectionNeedsKey && (
-              <small>已安全保存，留空可继续使用</small>
+              <small>已保存在本机，留空可继续使用</small>
             )}
           </span>
           <input
@@ -3773,7 +3863,7 @@ export default function Home() {
 
         <p className="ai-credential-note">
           <span aria-hidden="true">⌁</span>
-          API Key 只保存在 macOS 钥匙串，并发送至
+          API Key 以明文保存在仅当前用户可读写的本机文件中，并发送至
           <strong>{formatAiBaseUrlHost(aiDraftBaseUrl)}</strong>。
           {aiBaseUrlChanged &&
             " 地址已更改，需要重新输入 API Key；验证成功后将替换原模型。"}
@@ -4278,10 +4368,10 @@ export default function Home() {
           .finally(() => setDesktopDropBusy(false));
       }}
     >
-      <ReadingTabs papers={openReadingPapers} activePaperId={readingPaperId} busy={readingTabBusy || supplementPaperId !== null}
-        failedPaperIds={readerSaveFailures} onSelect={(paperId) => { void activateReadingTab(paperId); }} onClose={(paperId) => { void closeReadingTab(paperId); }} />
-      {openReadingPapers.length > 0 && <Suspense fallback={readingPaper ? <div className="reader-loading" role="status">正在打开阅读器…</div> : null}>
-        {openReadingPapers.map((paper) => <PdfReader key={paper.id} paper={paper} active={readingPaperId === paper.id}
+      {!settingsWindow && <ReadingTabs papers={openReadingPapers} activePaperId={readingPaperId} busy={readingTabBusy || supplementPaperId !== null}
+        failedPaperIds={readerSaveFailures} onSelect={(paperId) => { void activateReadingTab(paperId); }} onClose={(paperId) => { void closeReadingTab(paperId); }} onReorder={reorderReadingTab} />}
+      {mountedReadingPapers.length > 0 && <Suspense fallback={readingPaper ? <div className="reader-loading" role="status">正在打开阅读器…</div> : null}>
+        {mountedReadingPapers.map((paper) => <PdfReader key={paper.id} paper={paper} active={readingPaperId === paper.id} initialView={savedTabViews.get(paper.id)}
           ref={(handle) => { if (handle) readerHandlesRef.current.set(paper.id, handle); else readerHandlesRef.current.delete(paper.id); }}
           onPaperUpdated={replacePaper} onSaveStateChanged={onReaderSaveStateChanged} onBack={() => { void activateReadingTab(null); }}
           supplementsOpen={supplementPaperId !== null} onOpenSupplements={(trigger) => openSupplements(paper, trigger)} />)}
@@ -4289,17 +4379,18 @@ export default function Home() {
       {desktopDataOpen && (
         <div className="modal-layer">
           <section ref={modalRef} className="modal" role="dialog" aria-modal="true" aria-labelledby="desktop-data-title" onKeyDown={handleModalKeyDown}>
-            <div className="modal-heading"><h2 id="desktop-data-title">数据与 Codex 连接</h2><button className="modal-close" aria-label="关闭数据设置" onClick={() => setDesktopDataOpen(false)}>×</button></div>
-            <p>数据库快照保存文献、分类、笔记和补充材料记录。PDF 和补充材料文件各自保存在本机归档目录。</p>
+            <div className="modal-heading"><h2 id="desktop-data-title">数据与 Codex 连接</h2><button className="modal-close" aria-label="关闭数据设置" onClick={closeDataSettings}>×</button></div>
+            <p>文献、分类、笔记、PDF 和补充材料默认保存在 iCloud Drive 的「个人文献库」中。</p>
             <div className="modal-actions">
-              {([['database', '数据库'], ['pdf', 'PDF 归档'], ['backups', '数据库备份']] as const).map(([kind, label]) => <button key={kind} className="secondary-button" onClick={() => { void window.literatureDesktop?.showDataInFinder(kind).catch(() => setToast("该目录暂时无法打开")); }}>{label} · Finder</button>)}
+              {([['database', '数据库'], ['pdf', 'PDF 归档'], ['supplements', '补充材料'], ['backups', '数据库备份']] as const).map(([kind, label]) => <button key={kind} className="secondary-button" onClick={() => { void window.literatureDesktop?.showDataInFinder(kind).catch(() => setToast("该目录暂时无法打开")); }}>{label} · Finder</button>)}
             </div>
             <h3>Codex 论文库</h3><p>启用「我的论文库」MCP 连接后，Codex 可以按需检索标题、分类、AI 总结和个人笔记。请保持应用运行；读取到的相关内容将用于当前 Codex 讨论。</p>
             <p>讨论中选中的新论文，可复制题目或 DOI 到「添加论文」识别并确认入库。本地连接不触发应用内 AI 请求。</p>
-            <div className="modal-actions"><button className="primary-button" onClick={() => setDesktopDataOpen(false)}>完成</button></div>
+            <div className="modal-actions"><button className="primary-button" onClick={closeDataSettings}>完成</button></div>
           </section>
         </div>
       )}
+      {!settingsWindow && <>
       {isMobile && mobileNavOpen && (
         <button
           className="mobile-scrim is-visible"
@@ -4638,12 +4729,12 @@ export default function Home() {
             >
               <span className="storage-status-dot" aria-hidden="true" />
               {libraryConnection === "connecting"
-                ? "正在连接本机数据库"
+                ? "正在连接文献库"
                 : libraryConnection === "unavailable"
                   ? "静态只读 · 数据库未连接"
                   : backupStatus.ok
-                    ? `本机数据库 · iCloud ${formatBackupTime(backupStatus.lastBackupAt) || "已备份"}`
-                    : "本机数据库 · iCloud 备份待重试"}
+                    ? (backupStatus.lastBackupAt ? `备份于 ${formatBackupTime(backupStatus.lastBackupAt)}` : "文献库已连接")
+                    : "文献库 · 备份待重试"}
             </span>
           </div>
 
@@ -4767,8 +4858,8 @@ export default function Home() {
         {paperViewMode === "titles" && (
           <section className="paper-title-list" aria-label="论文题目列表">
             {filteredPapers.length > 0 && (
-              <ul>
-                {filteredPapers.map((paper) => (
+              <WindowedPaperList papers={filteredPapers} titles suspended={Boolean(readingPaper)}
+                pinnedIds={[titlePreviewPaperId, editingPaperId]} renderPaper={(paper) => (
                   <li key={paper.id}>
                     <button
                       type="button"
@@ -4780,8 +4871,7 @@ export default function Home() {
                       {paper.title}
                     </button>
                   </li>
-                ))}
-              </ul>
+                )} />
             )}
 
             {filteredPapers.length === 0 && (
@@ -4811,7 +4901,8 @@ export default function Home() {
             className={`paper-list card-size-${cardTextSize}`}
             aria-label="论文列表"
           >
-          {filteredPapers.map((paper) => renderPaperCard(paper))}
+          <WindowedPaperList papers={filteredPapers} suspended={Boolean(readingPaper)}
+            pinnedIds={[cardNoteEditor?.paperId, openMenu, editingPaperId, supplementPaperId]} renderPaper={renderPaperCard} />
 
           {filteredPapers.length === 0 && (
             <div className="empty-state">
@@ -4837,6 +4928,7 @@ export default function Home() {
           </>
         )}
       </main>
+      </>}
 
       {titlePreviewPaper &&
         createPortal(
@@ -5285,7 +5377,7 @@ export default function Home() {
                 <div>
                   <h2 id="edit-paper-title">编辑论文</h2>
                   <p id="edit-paper-description">
-                    修改会保存到本机数据库，并生成 iCloud 备份。
+                    修改会保存到文献库，并生成 iCloud 备份。
                   </p>
                 </div>
                 <button
@@ -6225,7 +6317,9 @@ export default function Home() {
                         <p>
                           {aiCreatingConnection
                             ? "填写服务地址、密钥和第一个模型。"
-                            : "选择、测试或添加这个服务的模型。"}
+                            : selectedAiConnection?.configured
+                              ? "选择、测试或添加这个服务的模型。"
+                              : "在连接设置中填写 API Key，然后点击“保存并验证”。"}
                         </p>
                       </div>
                       {!aiCreatingConnection && selectedAiConnection && (
@@ -6538,7 +6632,7 @@ export default function Home() {
                   />
                 </label>
                 <p className="paper-intake-hint">
-                  AI 会根据线索搜索论文、核对发表信息、寻找 PDF 与代码，并整理中文标题、摘要和分类。线索和现有分类会发送给当前模型；需要模型支持联网检索。
+                  AI 会根据线索搜索论文、核对发表信息、寻找 PDF 与代码，并整理中文标题、摘要和分类。线索和现有分类会发送给当前模型。
                 </p>
 
                 {paperIntakeBusy && (

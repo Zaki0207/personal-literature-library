@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { MacOsKeychainCredentialStore } from "./credential-store.mjs";
-import { createAiProviders, isOfficialDeepSeekBaseUrl } from "./providers.mjs";
-import { AiServiceError, keychainAiError } from "./errors.mjs";
+import { FileCredentialStore } from "./credential-store.mjs";
+import { DEFAULT_DATABASE_PATH, LOCAL_CREDENTIAL_DATABASE_PATH } from "../library-storage.mjs";
+import { createAiProviders, deepSeekSearchTools, isOfficialDeepSeekBaseUrl } from "./providers.mjs";
+import { AiServiceError, credentialStorageAiError } from "./errors.mjs";
 import {
   defaultReasoningEffort,
   reasoningEffortOptions,
@@ -138,10 +139,13 @@ function validateServiceName(name, baseUrl) {
 
 export function createAiService({
   repository,
-  credentialStore = new MacOsKeychainCredentialStore(),
+  credentialStore,
   providers = createAiProviders(),
 } = {}) {
   if (!repository) throw new TypeError("AI Service 需要文献库 repository。");
+  const credentials = credentialStore ?? new FileCredentialStore(
+    repository.dbPath === DEFAULT_DATABASE_PATH ? LOCAL_CREDENTIAL_DATABASE_PATH : repository.dbPath,
+  );
 
   const compatibleProvider = providers.get("openai") ?? providers.values().next().value;
   if (!compatibleProvider) {
@@ -150,33 +154,33 @@ export function createAiService({
 
   const credentialExists = async (credentialKey) => {
     try {
-      return await credentialStore.has(credentialKey);
+      return await credentials.has(credentialKey);
     } catch (error) {
-      throw keychainAiError(error);
+      throw credentialStorageAiError(error);
     }
   };
 
   const readCredential = async (credentialKey) => {
     try {
-      return await credentialStore.get(credentialKey);
+      return await credentials.get(credentialKey);
     } catch (error) {
-      throw keychainAiError(error);
+      throw credentialStorageAiError(error);
     }
   };
 
   const writeCredential = async (credentialKey, secret) => {
     try {
-      await credentialStore.set(credentialKey, secret);
+      await credentials.set(credentialKey, secret);
     } catch (error) {
-      throw keychainAiError(error);
+      throw credentialStorageAiError(error);
     }
   };
 
   const deleteCredential = async (credentialKey) => {
     try {
-      await credentialStore.delete(credentialKey);
+      await credentials.delete(credentialKey);
     } catch (error) {
-      throw keychainAiError(error);
+      throw credentialStorageAiError(error);
     }
   };
 
@@ -282,10 +286,11 @@ export function createAiService({
 
     async getResearchCapabilities({ modelId } = {}) {
       const selected = await resolveSelectedModel(modelId);
+      const officialDeepSeek = isOfficialDeepSeekBaseUrl(selected.service.baseUrl);
       return {
-        mode: isOfficialDeepSeekBaseUrl(selected.service.baseUrl)
-          ? "linked_pages" : "hosted_search",
+        mode: officialDeepSeek ? "linked_pages" : "hosted_search",
         modelId: selected.id,
+        ...(officialDeepSeek && deepSeekSearchTools(selected.model) ? { titleSearch: true } : {}),
       };
     },
 
@@ -504,6 +509,7 @@ export function createAiService({
       input,
       modelId,
       webSearch = false,
+      allowDeepSeekSearch = false,
       timeoutMs,
       instructions,
       responseFormat,
@@ -527,6 +533,7 @@ export function createAiService({
         baseUrl: selected.service.baseUrl,
         input: input.trim(),
         webSearch: webSearch === true,
+        ...(allowDeepSeekSearch === true ? { allowDeepSeekSearch: true } : {}),
         ...(instructions !== undefined ? { instructions } : {}),
         ...(responseFormat !== undefined ? { responseFormat } : {}),
         ...(selected.reasoningEffort

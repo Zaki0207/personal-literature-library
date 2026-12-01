@@ -46,6 +46,7 @@ next-env.d.ts
 /backups/
 
 # private local library exports
+*.credentials/
 /local-data/
 /app/library-data.json
 /scripts/enrich-literature.mjs

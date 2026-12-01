@@ -1,7 +1,7 @@
-import { dedupePaperIdentifiers } from "./paper-identifiers.mjs";
+import { dedupePaperIdentifiers, normalizePaperUrl } from "./paper-identifiers.mjs";
 import { isPrivateOrReservedAddress } from "./network-safety.mjs";
 import { readPaperSources } from "./paper-source-reader.mjs";
-import { LINKED_SOURCE_INSTRUCTIONS, PAPER_INTAKE_RESPONSE_FORMAT } from "./paper-intake-schema.mjs";
+import { DEEPSEEK_SEARCH_INSTRUCTIONS, LINKED_SOURCE_INSTRUCTIONS, PAPER_INTAKE_RESPONSE_FORMAT } from "./paper-intake-schema.mjs";
 
 const MAX_INPUT_LENGTH = 12_000;
 const RESULT_STATUSES = ["ready", "needs_clarification", "research_incomplete", "not_found"];
@@ -206,26 +206,46 @@ export function createPaperIntakeService({ repository, aiService, sourceReader =
       const capabilities = typeof aiService.getResearchCapabilities === "function"
         ? await aiService.getResearchCapabilities(input.modelId ? { modelId: input.modelId } : {})
         : { mode: "hosted_search", modelId: input.modelId };
-      const linkedPages = capabilities.mode === "linked_pages";
       // Read evidence before the paid request, and keep the chosen model stable
       // while fetching sources even if the user changes the default model.
-      const evidence = linkedPages ? await sourceReader(reference) : null;
+      let evidence = null;
+      let deepSeekTitleSearch = false;
+      if (capabilities.mode === "linked_pages") {
+        try {
+          evidence = await sourceReader(reference);
+        } catch (error) {
+          if (!capabilities.titleSearch || error?.code !== "PAPER_SOURCE_REQUIRED") throw error;
+          deepSeekTitleSearch = true;
+        }
+      }
       const modelId = capabilities.modelId || input.modelId;
       const generated = await aiService.generateText({
         input: [promptTemplate, "", "用户线索（JSON 字符串）：", JSON.stringify(reference),
           "", "现有分类：", JSON.stringify(categories),
-          ...(linkedPages ? ["", "应用已读取的公开来源（JSON 数据）：", JSON.stringify(evidence)] : []),
+          ...(evidence ? ["", "应用已读取的公开来源（JSON 数据）：", JSON.stringify(evidence)] : []),
         ].join("\n"),
-        webSearch: !linkedPages,
-        ...(linkedPages ? { instructions: LINKED_SOURCE_INSTRUCTIONS, responseFormat: PAPER_INTAKE_RESPONSE_FORMAT } : {}),
+        webSearch: !evidence,
+        ...(evidence ? { instructions: LINKED_SOURCE_INSTRUCTIONS, responseFormat: PAPER_INTAKE_RESPONSE_FORMAT } : {}),
+        ...(deepSeekTitleSearch ? { allowDeepSeekSearch: true, instructions: DEEPSEEK_SEARCH_INSTRUCTIONS } : {}),
         ...(modelId ? { modelId } : {}),
       });
       let result;
       try { result = parseResult(generated.text); }
       catch (error) { throw attachDiagnostic(error, generated); }
-      const sources = linkedPages
+      let sources = evidence
         ? sourcesFromResult(evidence.pages)
         : sourcesFromResult(result.sources);
+      if (deepSeekTitleSearch) {
+        const citedUrls = new Set(sources.map(({ url }) => normalizePaperUrl(url)));
+        sources = sourcesFromResult(generated.webSources).filter(({ url }) => citedUrls.has(normalizePaperUrl(url)));
+        if ((result.status === "ready" && !sources.length) ||
+          (["ready", "not_found"].includes(result.status) && !generated.webSearchUsed)) {
+          return {
+            status: "research_incomplete", reference, sources,
+            message: "DeepSeek 未返回可核对的论文检索依据。请重试，或补充作者、arXiv 链接或 DOI。",
+          };
+        }
+      }
       if (result.status !== "ready") {
         const messages = {
           needs_clarification: "请补充线索，以便 AI 确认你指的是哪篇论文。",
@@ -242,7 +262,7 @@ export function createPaperIntakeService({ repository, aiService, sourceReader =
       return {
         status: "ready", reference, draft,
         metadata: {
-          ...draft, metadataSource: linkedPages ? "AI 公开页面整理" : "AI 联网整理",
+          ...draft, metadataSource: evidence ? "AI 公开页面整理" : "AI 联网整理",
           publicationStatus: ["published", "preprint"].includes(result.paper.publicationStatus)
             ? result.paper.publicationStatus : "unknown",
           codeEvidence: draft.codeUrl ? "AI 整理，请核对是否为官方代码" : "",
@@ -250,7 +270,7 @@ export function createPaperIntakeService({ repository, aiService, sourceReader =
           sources, matchReason: text(result.matchReason),
           warnings: [
             ...(Array.isArray(result.warnings) ? result.warnings : []),
-            ...(linkedPages ? [...evidence.warnings, "资料依据应用读取的公开链接页面整理，未进行全网检索。"] : []),
+            ...(evidence ? [...evidence.warnings, "资料依据应用读取的公开链接页面整理，未进行全网检索。"] : []),
           ].map(text).filter(Boolean),
         },
         ai: {

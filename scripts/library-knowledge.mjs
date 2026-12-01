@@ -174,15 +174,22 @@ function scope(includeNotes) {
   };
 }
 
+export function knowledgeSnapshotInfo(papers, categories) {
+  const hash = createHash("sha256").update('{"papers":[');
+  let separator = "";
+  let updatedAt;
+  for (const paper of papers) {
+    if (paper.deletedAt) continue;
+    hash.update(separator + JSON.stringify([paper.id, paper.updatedAt]));
+    separator = ",";
+    if (typeof paper.updatedAt === "string" && (updatedAt === undefined || paper.updatedAt > updatedAt)) updatedAt = paper.updatedAt;
+  }
+  hash.update('],"categories":' + JSON.stringify(categories) + '}');
+  return { revision: hash.digest("hex").slice(0, 20), ...(updatedAt === undefined ? {} : { updatedAt }) };
+}
+
 function snapshotInfo(library) {
-  const papers = (library.papers ?? []).filter((paper) => !paper.deletedAt);
-  const timestamps = papers.map((paper) => paper.updatedAt).filter((value) => typeof value === "string").sort();
-  return {
-    revision: createHash("sha256")
-      .update(JSON.stringify({ papers: papers.map(({ id, updatedAt }) => [id, updatedAt]), categories: library.categories ?? [] }))
-      .digest("hex").slice(0, 20),
-    ...(timestamps.length ? { updatedAt: timestamps.at(-1) } : {}),
-  };
+  return library.snapshot ?? knowledgeSnapshotInfo(library.papers ?? [], library.categories ?? []);
 }
 
 export function getKnowledgeOverview(library, { includeNotes = true } = {}) {

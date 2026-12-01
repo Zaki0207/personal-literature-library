@@ -4,10 +4,8 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createServer } from "vite";
 import electronPath from "electron";
-import { buildKeychainHelper } from "./build-desktop.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-await buildKeychainHelper();
 const port = Number(process.env.LIBRARY_DESKTOP_PORT || 5179);
 if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error("桌面开发端口无效。");
 const server = await createServer({ configFile: resolve(root, "desktop.vite.config.ts"), server: { port } });

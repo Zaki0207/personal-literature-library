@@ -30,7 +30,7 @@ export interface LiteratureDesktopBridge {
   openSupplement(paperId: string, id: string): Promise<"opened" | "revealed">;
   removeSupplement(paperId: string, id: string): Promise<SupplementMutationResponse>;
   showPdfInFinder(paperId: string): Promise<void>;
-  showDataInFinder(kind: "database" | "pdf" | "backups"): Promise<void>;
+  showDataInFinder(kind: "database" | "pdf" | "supplements" | "backups"): Promise<void>;
   openSettings(section?: "general" | "ai" | "data"): Promise<void>;
   onCommand(callback: (command: DesktopCommand) => void): () => void;
   ready(): void;

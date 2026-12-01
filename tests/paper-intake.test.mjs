@@ -115,16 +115,21 @@ test("DeepSeek 使用预读项目页和结构化单次请求，固定模型并�
   assert.equal(fixture.repository.getLibrary().papers.length, 0);
 });
 
-test("DeepSeek 纯题目或来源失败在付费请求之前停止且不写库", async (t) => {
-  for (const code of ["PAPER_SOURCE_REQUIRED", "PAPER_SOURCE_UNAVAILABLE"]) {
-    const fixture = await makeFixture(t, {
-      getResearchCapabilities: async () => ({ mode: "linked_pages", modelId: "snapshot" }),
-      sourceReader: code === "PAPER_SOURCE_REQUIRED" ? readPaperSources : async () => { throw new PaperSourceError("来源读取失败", code); },
-    });
-    await assert.rejects(fixture.service.analyze({ reference: "只有论文题目" }), { code });
-    assert.equal(fixture.requests.length, 0);
-    assert.equal(fixture.repository.getLibrary().papers.length, 0);
-  }
+test("DeepSeek 在明确来源无法读取、链接有歧义或模型缺少题目检索时不发出 AI 请求", async (t) => {
+  const unsupported = await makeFixture(t, {
+    getResearchCapabilities: async () => ({ mode: "linked_pages", modelId: "snapshot" }),
+  });
+  await assert.rejects(unsupported.service.analyze({ reference: "只有论文题目" }), { code: "PAPER_SOURCE_REQUIRED" });
+  assert.equal(unsupported.requests.length, 0);
+
+  const supported = await makeFixture(t, {
+    getResearchCapabilities: async () => ({ mode: "linked_pages", modelId: "snapshot", titleSearch: true }),
+    sourceReader: (reference) => reference === PAPER_URL
+      ? Promise.reject(new PaperSourceError("来源读取失败")) : readPaperSources(reference),
+  });
+  await assert.rejects(supported.service.analyze({ reference: PAPER_URL }), { code: "PAPER_SOURCE_UNAVAILABLE" });
+  await assert.rejects(supported.service.analyze({ reference: `${PAPER_URL} https://other.example/paper` }), { code: "PAPER_SOURCE_AMBIGUOUS" });
+  assert.equal(supported.requests.length, 0);
 });
 
 test("DeepSeek 预读后非 ready 状态保留来源，不能强制转成可添加论文", async (t) => {
@@ -190,6 +195,76 @@ test("真实 AiService 识别官方 DeepSeek 并把预读来源作为单次 Resp
   assert.match(requests[1].body.instructions, /应用已代你读取/u);
   assert.match(requests[1].body.input, /Actual public page evidence/u);
   assert.equal(fixture.repository.getLibrary().papers.length, 0);
+});
+
+test("添加论文 API 用官方 DeepSeek 搜索纯题目，并依据 Responses 工具来源生成草稿", async (t) => {
+  const { repository } = await makeFixture(t);
+  const requests = [];
+  const result = researchResult();
+  result.sources.push({ url: "https://unread.example/paper", title: "没有工具依据的链接" });
+  let searchStatus = "completed";
+  let searchUrl = PAPER_URL;
+  const fetchImpl = async (url, init) => {
+    const body = JSON.parse(init.body);
+    requests.push({ url, body });
+    const output = [{ type: "message", role: "assistant", content: [
+      { type: "output_text", text: body.tools ? JSON.stringify(result) : "OK" },
+    ] }];
+    if (body.tools) {
+      output.unshift(body.model === "deepseek-v4-pro"
+        ? { type: "web_search_call", status: searchStatus, action: {
+          type: "search", sources: [{ url: searchUrl, title: "实际检索来源" }],
+        } }
+        : { type: "web_search_call", status: searchStatus, kind: "read_link",
+          action: { type: "open_page", url: PAPER_URL }, page: { url: PAPER_URL, title: "实际检索来源" } });
+    }
+    return Response.json({ status: "completed", model: body.model, output });
+  };
+  const aiService = createAiService({ repository, credentialStore: new MemoryCredentialStore(), providers: createAiProviders({ fetchImpl }) });
+  const api = await createLibraryApi({ repository, aiService, port: 0 });
+  const address = await api.listen();
+  t.after(() => api.close());
+  const analyze = async () => {
+    const response = await fetch(`${address.url}/api/paper-intake/analyze`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ reference: result.paper.title }),
+    });
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  let connectionId = null;
+  for (const model of ["deepseek-flash", "deepseek-v4-flash", "deepseek-v4-pro"]) {
+    const saved = await aiService.verifyAndSave(connectionId, {
+      baseUrl: "https://api.deepseek.com", apiKey: "fixture-only", model, makeActive: true,
+    });
+    connectionId = saved.verification.connectionId;
+    const before = requests.length;
+    const ready = await analyze();
+    assert.equal(ready.status, "ready");
+    assert.equal(ready.draft.title, result.paper.title);
+    assert.deepEqual(ready.metadata.sources, [{ url: PAPER_URL, title: "实际检索来源" }]);
+    assert.equal(requests.length, before + 1);
+    const { url, body } = requests.at(-1);
+    assert.equal(url, "https://api.deepseek.com/responses");
+    assert.equal(body.model, model);
+    assert.ok(body.input.includes(JSON.stringify(result.paper.title)));
+    assert.match(body.instructions, /联网工具按题目/u);
+    if (model === "deepseek-v4-pro") {
+      assert.deepEqual(body.tools, [{ type: "web_search" }]);
+    } else {
+      assert.deepEqual(body.tools, [{ type: "deepseek_web_search" }, { type: "deepseek_read_url" }]);
+      assert.deepEqual(body.reasoning, { effort: "max" });
+      assert.equal(body.text, undefined);
+      assert.equal(body.include, undefined);
+    }
+  }
+  searchStatus = "failed";
+  const incomplete = await analyze();
+  assert.equal(incomplete.status, "research_incomplete");
+  assert.equal(incomplete.draft, undefined);
+  searchStatus = "completed";
+  searchUrl = "https://another.example/paper";
+  assert.equal((await analyze()).status, "research_incomplete");
+  assert.equal(repository.getLibrary().papers.length, 0);
 });
 
 test("HTTP 错误返回最终答复诊断，分析失败只调用一次且不写库", async (t) => {

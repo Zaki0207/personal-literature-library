@@ -24,7 +24,7 @@
 | `app/library/contracts.ts` 已提供 Paper、分类、草稿、重复匹配与雷达类型 | 作为共享业务契约的起点，补充运行时校验 |
 | `app/library/api-client.ts` 默认访问 `127.0.0.1:4317` | 新增桌面传输层，逐步替换对固定 localhost API 的依赖 |
 | 钥匙串助手当前通过 `xcrun swiftc` 在运行时编译 | 在发布构建时预编译、签名并打包；普通用户无需安装 Xcode 或命令行工具 |
-| SQLite 与 PDF 归档分开存储；iCloud 默认保存数据库快照 | 沿用现有目录，明确显示数据库备份和 PDF 归档的覆盖范围 |
+| SQLite、PDF 和补充材料分开存储 | 默认放在同一个 iCloud Drive 资料库目录中。数据库快照另存 |
 | 现有状态有收藏、近期想看、分类、个人笔记与雷达排除历史 | 首版完整保留这些语义；阅读进度是新增能力，不将“近期想看”自动等同于“未读” |
 
 ## 主窗口
@@ -235,7 +235,7 @@ app/                 保留网页入口
 
 迁移浏览器偏好时，由旧网页端导出偏好后导入，或使用桌面默认值；桌面壳不会自动获得原 localhost 域名下的 localStorage。
 
-iCloud 继续承载版本化的数据库备份，不作为正在运行的 SQLite 数据库目录，也不描述为多设备实时同步。现有快照不包含 PDF；设置页明确说明，并在后续增加完整文献包导出／恢复。
+iCloud Drive 存放 SQLite 数据库、PDF 和补充材料，并继续承载单独的数据库快照。通过文件同步保存整个资料库时，请只在一台 Mac 上编辑同一个资料库。API Key 和桌面运行状态保存在本机。
 
 首版建议通过签名并公证的 `.dmg` 分发，提供 Apple Silicon 产物；若需 Intel，另行提供并验证对应产物。辅助二进制与应用一同签名。普通用户不需要 Node、npm 或 Xcode。官方发布依据见 [Electron 代码签名](https://www.electronjs.org/docs/latest/tutorial/code-signing)。Mac App Store 上架作为后续独立项目评估，其沙盒与分发要求见 [官方提交指南](https://www.electronjs.org/docs/latest/tutorial/mac-app-store-submission-guide)。
 

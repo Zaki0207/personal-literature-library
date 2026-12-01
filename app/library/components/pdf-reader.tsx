@@ -31,11 +31,24 @@ type PositionDraft = ReadingPosition & { pdfVersion: string };
 type SearchMatch = { page: number; excerpt: string };
 type SaveStatus = "saved" | "pending" | "saving" | "failed";
 
-export type PdfReaderHandle = { prepareToLeave: () => Promise<boolean>; prepareToActivate: () => Promise<void> };
+export type PdfTabView = {
+  pdfVersion: string | null;
+  query: string;
+  matchIndex: number;
+  navigationVisible: boolean;
+  scrollLeft?: number;
+};
+
+export type PdfReaderHandle = {
+  prepareToLeave: () => Promise<boolean>;
+  prepareToActivate: () => Promise<void>;
+  captureView: () => PdfTabView;
+};
 
 export type PdfReaderProps = {
   paper: Paper;
   active?: boolean;
+  initialView?: PdfTabView;
   ref?: Ref<PdfReaderHandle>;
   onBack: () => void;
   onOpenSupplements: (trigger: HTMLButtonElement) => void;
@@ -79,7 +92,7 @@ export function PdfReader(props: PdfReaderProps) {
   return <PdfReaderSession key={props.paper.id} {...props} />;
 }
 
-function PdfReaderSession({ paper, active = true, ref, onBack, onOpenSupplements, supplementsOpen, onPaperUpdated, onSaveStateChanged }: PdfReaderProps) {
+function PdfReaderSession({ paper, active = true, initialView, ref, onBack, onOpenSupplements, supplementsOpen, onPaperUpdated, onSaveStateChanged }: PdfReaderProps) {
   const noteDraftKey = `literature:reading-note:${paper.id}`;
   const [initialDraft] = useState(() => readNoteDraft(noteDraftKey));
   const [note, setNote] = useState(initialDraft ?? paper.note ?? "");
@@ -105,12 +118,14 @@ function PdfReaderSession({ paper, active = true, ref, onBack, onOpenSupplements
   const [scale, setScale] = useState(1);
   const [zoomMode, setZoomMode] = useState<ZoomMode>("fit-width");
   const [notesVisible, setNotesVisible] = useState(true);
-  const [navigationVisible, setNavigationVisible] = useState(false);
+  const [navigationVisible, setNavigationVisible] = useState(initialView?.navigationVisible ?? false);
   const [initialAnchor, setInitialAnchor] = useState<PdfScrollAnchor>({ pageNumber: 1, scrollOffset: 0, layoutMode: "continuous" });
   const [initialScrollLeft, setInitialScrollLeft] = useState<number | undefined>(undefined);
   const [containerWidth, setContainerWidth] = useState(800);
   const [leaving, setLeaving] = useState(false);
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useState(initialView?.query ?? "");
+  const restoredViewRef = useRef(initialView);
+  const restoredMatchRef = useRef(initialView?.matchIndex ?? 0);
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState("");
   const [matches, setMatches] = useState<SearchMatch[]>([]);
@@ -320,6 +335,12 @@ function PdfReaderSession({ paper, active = true, ref, onBack, onOpenSupplements
         { signal: requestController.signal },
       );
       if (cancelled) return;
+      if (restoredViewRef.current?.pdfVersion === pdfVersion) {
+        setInitialScrollLeft(restoredViewRef.current.scrollLeft);
+      } else {
+        restoredMatchRef.current = 0;
+      }
+      restoredViewRef.current = undefined;
       const previous = restored.position;
       const position: PositionDraft = {
         pdfVersion, pageNumber: clamp(previous?.pageNumber ?? 1, 1, loaded.numPages),
@@ -365,6 +386,7 @@ function PdfReaderSession({ paper, active = true, ref, onBack, onOpenSupplements
           let text = textCacheRef.current.get(page);
           if (text === undefined) {
             const content = await (await document.getPage(page)).getTextContent();
+            if (cancelled) return;
             text = content.items.map((item) => "str" in item ? item.str : "").join(" ").replace(/\s+/gu, " ");
             textCacheRef.current.set(page, text);
           }
@@ -376,9 +398,14 @@ function PdfReaderSession({ paper, active = true, ref, onBack, onOpenSupplements
             found.push({ page, excerpt: `${index > 45 ? "…" : ""}${text.slice(Math.max(0, index - 45), index + needle.length + 75)}…` });
             from = index + needle.length;
           }
-          if (!cancelled) setMatches([...found]);
+          if (page < document.numPages && page % 16 === 0 && !cancelled) setMatches([...found]);
         }
-        if (!cancelled) { setMatchIndex(0); setSearching(false); }
+        if (!cancelled) {
+          setMatches(found);
+          setMatchIndex(Math.max(0, Math.min(restoredMatchRef.current, found.length - 1)));
+          restoredMatchRef.current = 0;
+          setSearching(false);
+        }
       })().catch((error) => { if (!cancelled) { setSearchError(errorText(error)); setSearching(false); } });
     }, 300);
     return () => { cancelled = true; clearTimeout(timer); };
@@ -463,7 +490,10 @@ function PdfReaderSession({ paper, active = true, ref, onBack, onOpenSupplements
     setPositionStatus("saved"); setPositionError(""); setPositionConflict(false);
   }, [document, pdfVersion, paper.id]);
 
-  useImperativeHandle(ref, () => ({ prepareToLeave, prepareToActivate }), [prepareToLeave, prepareToActivate]);
+  useImperativeHandle(ref, () => ({
+    prepareToLeave, prepareToActivate,
+    captureView: () => ({ pdfVersion, query, matchIndex, navigationVisible, scrollLeft: viewportRef.current?.scrollLeft ?? initialScrollLeft }),
+  }), [prepareToLeave, prepareToActivate, pdfVersion, query, matchIndex, navigationVisible, initialScrollLeft]);
 
   const leave = () => onBack();
 
@@ -593,7 +623,7 @@ function PdfReaderSession({ paper, active = true, ref, onBack, onOpenSupplements
           <button type="button" disabled={!document} aria-pressed={zoomMode === "fit-width"} onClick={() => { continuousRef.current?.prepareLayout(); setZoomMode("fit-width"); updatePosition({ zoomMode: "fit-width" }); }}>适应宽度</button>
         </div>
         <form className="pdf-reader-find" onSubmit={(event) => { event.preventDefault(); if (matches.length) goToPage(matches[matchIndex].page); }}>
-          <input ref={searchInputRef} type="search" aria-label="查找 PDF 全文" placeholder="查找全文 ⌘F" value={query} onChange={(event) => { setQuery(event.target.value); setMatches([]); setSearching(Boolean(event.target.value.trim())); setSearchError(""); setMatchIndex(0); }} disabled={!document} />
+          <input ref={searchInputRef} type="search" aria-label="查找 PDF 全文" placeholder="查找全文 ⌘F" value={query} onChange={(event) => { restoredMatchRef.current = 0; setQuery(event.target.value); setMatches([]); setSearching(Boolean(event.target.value.trim())); setSearchError(""); setMatchIndex(0); }} disabled={!document} />
           <button type="button" aria-label="上一个匹配" disabled={!matches.length} onClick={() => moveMatch(-1)}>↑</button>
           <button type="button" aria-label="下一个匹配" disabled={!matches.length} onClick={() => moveMatch(1)}>↓</button>
         </form>
